@@ -26,19 +26,19 @@ const models = [
   { id: "rl/glm-5", name: "glm-5", providerName: "Relay", icon: "generic" },
 ];
 const members = ["oa/gpt-6.1-sol:high", "an/claude-opus-5-5", "rl/glm-5"];
-const saved = { firstToken: 0 };
+const saved = { firstToken: 0, firstTokenMode: "" };
 const groups = () => ({
   models, pools: [],
-  groups: [{ id: "sol", name: "Sol", members, routing: "order", ready: true, firstToken: saved.firstToken,
+  groups: [{ id: "sol", name: "Sol", members, routing: "order", ready: true, firstToken: saved.firstToken, firstTokenMode: saved.firstTokenMode,
     memberInfo: members.map((id) => ({ id, ready: true })) }],
 });
 
 const words = {
-  en: { dflt: "Default", edit: "Edit", save: "Save", label: "Slow to start", wait: "Wait", min: "1 min", tag: "Next after 60 s without a first token", waits: "Every member is waited for" },
-  zh: { dflt: "默认", edit: "编辑", save: "保存", label: "首字超时", wait: "一直等", min: "1 分钟", tag: "60 秒 无首字换下一个", waits: "每个成员都会一直等" },
-  "zh-TW": { dflt: "預設", edit: "編輯", save: "儲存", label: "首字逾時", wait: "一直等", min: "1 分鐘", tag: "60 秒 無首字換下一個", waits: "每個成員都會一直等" },
-  ja: { dflt: "デフォルト", edit: "編集", save: "保存", label: "応答開始が遅いとき", wait: "待つ", min: "1 分", tag: "最初のトークンが 60 秒 なければ次へ", waits: "どのメンバーも" },
-  de: { dflt: "Standard", edit: "Bearbeiten", save: "Speichern", label: "Langsamer Start", wait: "Warten", min: "1 Min.", tag: "Nächstes nach 60 s ohne erstes Token", waits: "Auf jedes Mitglied wird gewartet" },
+  en: { dflt: "Default", edit: "Edit", save: "Save", label: "Slow to start", mode: "Slow to start rule", content: "Any content", text: "Visible text", wait: "Wait", min: "1 min", tag: "Next after 60 s without a first token", textTag: "Next after 60 s without visible text", waits: "Every member is waited for" },
+  zh: { dflt: "默认", edit: "编辑", save: "保存", label: "首字超时", mode: "首字超时规则", content: "任意内容", text: "可见正文", wait: "一直等", min: "1 分钟", tag: "60 秒 无首字换下一个", textTag: "60 秒 无可见正文换下一个", waits: "每个成员都会一直等" },
+  "zh-TW": { dflt: "預設", edit: "編輯", save: "儲存", label: "首字逾時", mode: "首字逾時規則", content: "任何內容", text: "可見正文", wait: "一直等", min: "1 分鐘", tag: "60 秒 無首字換下一個", textTag: "60 秒 無可見正文換下一個", waits: "每個成員都會一直等" },
+  ja: { dflt: "デフォルト", edit: "編集", save: "保存", label: "応答開始が遅いとき", mode: "応答開始の判定", content: "すべての出力", text: "表示されるテキスト", wait: "待つ", min: "1 分", tag: "最初のトークンが 60 秒 なければ次へ", textTag: "表示テキストが 60 秒 以内に届かなければ次へ", waits: "どのメンバーも" },
+  de: { dflt: "Standard", edit: "Bearbeiten", save: "Speichern", label: "Langsamer Start", mode: "Kriterium für langsamen Start", content: "Beliebige Ausgabe", text: "Sichtbarer Text", wait: "Warten", min: "1 Min.", tag: "Nächstes nach 60 s ohne erstes Token", textTag: "Weiter nach 60 s ohne sichtbaren Text", waits: "Auf jedes Mitglied wird gewartet" },
 };
 const custom = { en: "Custom", zh: "自定义", "zh-TW": "自定義", ja: "カスタム", de: "Benutzerdefiniert" };
 
@@ -61,6 +61,7 @@ function serve(lang, posts) {
       const body = JSON.parse(r.request().postData() || "{}");
       posts.push(body);
       saved.firstToken = body.firstToken || 0;
+      saved.firstTokenMode = body.firstTokenMode || "";
       return json(groups());
     }
     if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true, url: "http://127.0.0.1:3999" } });
@@ -76,6 +77,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const w = words[lang];
     test(`${engine} ${lang} ${width}: a group lets a slow-to-start member go`, async (t) => {
       saved.firstToken = 0;
+      saved.firstTokenMode = "";
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
       const page = await (await browser.newContext({ viewport: { width, height: 2000 }, reducedMotion: "reduce" })).newPage();
       t.after(async () => {
@@ -122,19 +124,50 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(posts.length, count + 1);
         return posts[count];
       };
+      const exactText = (text) => new RegExp("^" + text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$");
+      const tr = (text) => page.evaluate((text) => t(text), text);
       await (await reach(card.locator("button", { hasText: w.edit }))).click();
       await openAdvanced(page);
       const ed = page.locator(".rt-gedit");
-      const row = ed.locator("label", { hasText: w.label }).locator("xpath=following-sibling::div[1]");
+      const row = ed.locator("label", { hasText: exactText(w.label) }).locator("xpath=following-sibling::div[1]");
       await row.waitFor();
       await reach(row);
       assert.equal(await row.locator(".opt.on").textContent(), w.dflt, "a group that sets none follows the default");
       assert((await row.locator(".hint").textContent()).includes(w.waits));
+
+      const modeRow = ed.locator("label", { hasText: exactText(w.mode) }).locator("xpath=following-sibling::div[1]");
+      await modeRow.waitFor();
+      await reach(modeRow);
+      assert.equal(await modeRow.locator(".opt.on").textContent(), w.dflt, "a group defaults to its enclosing group or any content");
+      await modeRow.locator(".opt", { hasText: w.text }).click();
+      assert((await modeRow.locator(".hint").textContent()).includes(await tr("Wait for non-blank visible text or a tool call. Reasoning and heartbeats don't stop the timer.")));
+      assert.equal((await save()).firstTokenMode, "text");
+      await (await reach(card.locator("button", { hasText: w.edit }))).click();
+      await openAdvanced(page);
+      await modeRow.waitFor();
+      assert.equal(await modeRow.locator(".opt.on").textContent(), w.text, "the visible-text rule is saved");
+      await modeRow.locator(".opt", { hasText: w.content }).click();
+      assert.equal((await save()).firstTokenMode, "content");
+      await (await reach(card.locator("button", { hasText: w.edit }))).click();
+      await openAdvanced(page);
+      await modeRow.waitFor();
+      await modeRow.locator(".opt", { hasText: w.dflt }).click();
+      assert.equal((await save()).firstTokenMode, "", "Default removes the local override");
+      await (await reach(card.locator("button", { hasText: w.edit }))).click();
+      await openAdvanced(page);
+      await row.waitFor();
       await row.locator(".opt", { hasText: w.min }).click();
       const secs = (n) => page.evaluate((n) => t("{n} s", { n }), n);
       assert((await row.locator(".hint").textContent()).includes(await secs(60)));
       assert.equal((await save()).firstToken, 60);
       await card.locator(".tag", { hasText: w.tag }).waitFor();
+
+      await (await reach(card.locator("button", { hasText: w.edit }))).click();
+      await openAdvanced(page);
+      await modeRow.waitFor();
+      await modeRow.locator(".opt", { hasText: w.text }).click();
+      assert.equal((await save()).firstTokenMode, "text");
+      await card.locator(".tag", { hasText: w.textTag }).waitFor();
 
       await (await reach(card.locator("button", { hasText: w.edit }))).click();
       await openAdvanced(page);
@@ -180,7 +213,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       });
       assert.equal(fit, true, "the Custom row overflows at " + width);
       assert.equal((await save()).firstToken, 150);
-      const tag150 = w.tag.replace(await secs(60), await secs(150));
+      const tag150 = w.textTag.replace(await secs(60), await secs(150));
       await card.locator(".tag", { hasText: tag150 }).waitFor();
 
       await (await reach(card.locator("button", { hasText: w.edit }))).click();
@@ -202,6 +235,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
       const missing = await page.evaluate(() => [
         "Wait", "30 s", "1 min", "2 min", "Slow to start", "slow to start", "Next after {n} without a first token",
+        "Slow to start rule", "Any content", "Visible text", "Follow the enclosing group; when none is set, any content stops the timer.",
+        "Any content, including reasoning or a tool call, stops the timer.", "Wait for non-blank visible text or a tool call. Reasoning and heartbeats don't stop the timer.", "Next after {n} without visible text",
         "Every member is waited for, however long it takes to begin answering.",
         "A member that hasn't begun answering after {n} — no text, reasoning or tool call yet — is let go and the next one asked, before any of it reaches the agent. Let go once, it doesn't rest; let go twice in a row, its model rests on that account, a minute and longer each time, until it answers again. The last one left is asked again once, on a new connection, then waited for. Only for streamed requests.",
         "{who} hadn't begun answering after {ms}, so the request went on to the next before any of it reached {agent}. Nothing is wrong with {who}, so it doesn't rest.",

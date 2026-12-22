@@ -17,6 +17,7 @@ import (
 // text only after wait, and any other key at once, counting each.
 type slowKey struct {
 	wait       time.Duration
+	slowCount  int32
 	slow, fast atomic.Int32
 }
 
@@ -28,14 +29,16 @@ func (b *slowKey) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, chatStreamOK)
 		return
 	}
-	b.slow.Add(1)
+	attempt := b.slow.Add(1)
 	w.WriteHeader(200)
 	io.WriteString(w, `data: {"id":"s","choices":[{"index":0,"delta":{"role":"assistant"}}]}`+"\n\n")
 	w.(http.Flusher).Flush()
-	select {
-	case <-r.Context().Done():
-		return
-	case <-time.After(b.wait):
+	if b.slowCount == 0 || attempt <= b.slowCount {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(b.wait):
+		}
 	}
 	io.WriteString(w, `data: {"id":"s","choices":[{"index":0,"delta":{"content":"slow answer"},"finish_reason":"stop"}]}`+"\n\n"+"data: [DONE]\n\n")
 }
@@ -185,11 +188,11 @@ func TestProviderFirstTokenFailsOver(t *testing.T) {
 			t.Fatalf("tries: %+v", r.Tries)
 		}
 	})
-	t.Run("the last key is asked again, then waited for", func(t *testing.T) {
+	t.Run("a lone key keeps retrying at FirstToken", func(t *testing.T) {
 		fresh(t)
-		h := &slowKey{wait: 1500 * time.Millisecond}
+		h := &slowKey{wait: 1500 * time.Millisecond, slowCount: 2}
 		keyedOn(t, "a", 1, h, "slow")
-		if code, body := postAs(t, New(), "", `{"model":"a/m",`+streamHi); code != 200 || !strings.Contains(body, "slow answer") || h.slow.Load() != 2 {
+		if code, body := postAs(t, New(), "", `{"model":"a/m",`+streamHi); code != 200 || !strings.Contains(body, "slow answer") || h.slow.Load() != 3 {
 			t.Fatalf("%d %s (slow %d)", code, body, h.slow.Load())
 		}
 	})

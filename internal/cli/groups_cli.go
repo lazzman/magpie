@@ -32,6 +32,7 @@ const groupUsage = `usage:
                                           exclude=<m|pat>[,…] (model blocklist: models or patterns kept out of
                                           the pool; empty clears it), exclude+=<…> (append), exclude-=<…> (drop),
                                           routing, stays,
+                                          first-token-mode=default|content|text (what ends a slow-start wait),
                                           context (how long a request agents are told it takes: 272k; smallest
                                           is its smallest model's; empty is its largest model's),
                                           compact (where Codex and Claude Code compact a conversation on it: 200k;
@@ -755,6 +756,17 @@ func applyGroupPairs(g *provider.Group, pairs []string, resolve func(string) (st
 			}
 		case "stays", "stay", "affinity":
 			g.Affinity, err = parseStays(v)
+		case "first-token-mode", "firsttokenmode":
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "", "default":
+				g.FirstTokenMode = ""
+			case "content", "any":
+				g.FirstTokenMode = provider.FirstTokenContent
+			case "text", "visible-text":
+				g.FirstTokenMode = provider.FirstTokenText
+			default:
+				err = fmt.Errorf("first-token-mode is default, content or text, not %q", v)
+			}
 		case "context":
 			// what agents are told the group takes; empty or 0 is its
 			// largest model's again

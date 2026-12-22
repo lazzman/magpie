@@ -233,10 +233,10 @@ func TestLastOneSlowDoesNotRest(t *testing.T) {
 	}
 }
 
-// Asked again, the last one is waited for: a second slow start is let go
-// no more, and answers when it does. A third request would answer at
-// once, so a gateway that let the second go too ends with it, not hangs.
-func TestLastOneSlowIsAskedAgainOnce(t *testing.T) {
+// A single candidate keeps retrying at FirstToken on fresh connections until
+// an attempt begins answering: a second slow start is let go as well, and the
+// third attempt answers on a new connection without resting the key.
+func TestLastOneSlowKeepsRetrying(t *testing.T) {
 	fresh(t)
 	v := newStallVendor(t, true, func(n int) time.Duration {
 		switch n {
@@ -252,10 +252,10 @@ func TestLastOneSlowIsAskedAgainOnce(t *testing.T) {
 	v.warm(t, s, "a/m")
 	code, body := postAs(t, s, "", `{"model":"a/m",`+streamHi)
 	conns, _ := v.asked()
-	if code != 200 || !strings.Contains(body, "answer 1") || len(conns) != 2 {
-		t.Fatalf("%d %s (asked %d times)", code, body, len(conns))
+	if code != 200 || !strings.Contains(body, "answer 2") || len(conns) != 3 || conns[0] == conns[1] || conns[1] == conns[2] {
+		t.Fatalf("%d %s (asked %d times on %v)", code, body, len(conns), conns)
 	}
-	if r := lastRoute(s); len(r.Tries) != 2 || r.Tries[1].Status != 200 {
+	if r := lastRoute(s); len(r.Tries) != 3 || r.Tries[0].Fail != failSlow || r.Tries[0].Rest != nil || r.Tries[1].Fail != failSlow || r.Tries[1].Rest != nil || r.Tries[2].Status != 200 {
 		t.Fatalf("tries %+v", r.Tries)
 	}
 }
@@ -358,5 +358,99 @@ func TestGroupSlowLastWithNobodyBriefIsAskedAgain(t *testing.T) {
 				t.Fatalf("tries %+v", r.Tries)
 			}
 		})
+	}
+}
+
+// A single-member routing group with FirstToken keeps retrying at FirstToken
+// even past groupBudget, including under FirstTokenText where reasoning-only
+// attempts stall without producing visible text.
+func TestSingleMemberGroupSlowKeepsRetryingPastBudget(t *testing.T) {
+	fresh(t)
+	wasBudget := groupBudget
+	groupBudget = 1500 * time.Millisecond
+	t.Cleanup(func() { groupBudget = wasBudget })
+
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		attempt := attempts.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		if attempt <= 2 {
+			fmt.Fprintf(w, "data: {\"id\":\"try%d\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"thinking...\"}}]}\n\n", attempt)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(20 * time.Second):
+			}
+			return
+		}
+		fmt.Fprintf(w, "data: {\"id\":\"try%d\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"answer %d\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", attempt, attempt)
+	}))
+	t.Cleanup(srv.Close)
+
+	if err := provider.Save(provider.Provider{
+		ID:     "a",
+		Name:   "A",
+		Key:    "k-a",
+		Models: []string{"m"},
+		Chat:   srv.URL + "/v1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SaveGroup(provider.Group{
+		Name:           "G",
+		Members:        []string{"a/m"},
+		Routing:        provider.Ordered,
+		FirstToken:     1,
+		FirstTokenMode: provider.FirstTokenText,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New()
+	code, body := postAs(t, s, "", `{"model":"group/g",`+streamHi)
+	if code != http.StatusOK || !strings.Contains(body, "answer 3") || strings.Contains(body, "thinking...") {
+		t.Fatalf("%d %s (attempts %d)", code, body, attempts.Load())
+	}
+	if attempts.Load() != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts.Load())
+	}
+	r := lastRoute(s)
+	if len(r.Tries) != 3 || r.Tries[0].Fail != failSlow || r.Tries[0].Rest != nil || r.Tries[1].Fail != failSlow || r.Tries[1].Rest != nil || r.Tries[2].Status != http.StatusOK {
+		t.Fatalf("tries %+v", r.Tries)
+	}
+}
+
+// A single-member group with FirstTokenText keeps retrying past groupBudget
+// without counting the time its request body takes to go up: the upload is
+// not the vendor's wait, and a lone candidate's walk does not stop at the
+// group's budget.
+func TestGroupFirstVisibleTextIgnoresUploadPastBudget(t *testing.T) {
+	fresh(t)
+	wasBudget := groupBudget
+	groupBudget = 500 * time.Millisecond
+	t.Cleanup(func() { groupBudget = wasBudget })
+
+	h := &slowBody{took: 2 * time.Second}
+	keyedOn(t, "a", 0, h, "slow")
+	if err := provider.SaveGroup(provider.Group{
+		Name:           "G",
+		Members:        []string{"a/m"},
+		Routing:        provider.Ordered,
+		FirstToken:     1,
+		FirstTokenMode: provider.FirstTokenText,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := `{"model":"group/g","stream":true,"messages":[{"role":"user","content":"` + strings.Repeat("a word ", 16<<20/7) + `"}]}`
+	code, out := postAs(t, New(), "", body)
+	if code != http.StatusOK || !strings.Contains(out, "from slow") || h.slow.Load() != 1 || h.fast.Load() != 0 {
+		t.Fatalf("%d %.300s (slow %d, fast %d)", code, out, h.slow.Load(), h.fast.Load())
 	}
 }

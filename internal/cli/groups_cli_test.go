@@ -245,6 +245,15 @@ func TestGroupAddSetRemove(t *testing.T) {
 	if g.Routing != "" || g.Affinity != "turn" || strings.Join(g.Members, " ") != "a/claude-opus-5-5 a/only-a" || g.Name != "Opus" {
 		t.Fatalf("set: %+v", g)
 	}
+	if g, err = setGroup("opus-anywhere", []string{"first-token-mode=text"}); err != nil || g.FirstTokenMode != provider.FirstTokenText {
+		t.Fatalf("set first-token mode: %+v %v", g, err)
+	}
+	if _, err = setGroup("opus-anywhere", []string{"first-token-mode=unknown"}); err == nil {
+		t.Fatal("accepted an unknown first-token mode")
+	}
+	if g, err = setGroup("opus-anywhere", []string{"first-token-mode=default"}); err != nil || g.FirstTokenMode != "" {
+		t.Fatalf("reset first-token mode: %+v %v", g, err)
+	}
 	if _, err := setGroup("opus", []string{"stays=off"}); err != nil {
 		t.Fatalf("by name: %v", err)
 	}

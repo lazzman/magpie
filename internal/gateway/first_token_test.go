@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,21 +17,24 @@ import (
 // slowStart streams the role chunk at once and its text only after wait,
 // or never when the request goes first.
 type slowStart struct {
-	wait time.Duration
-	n    int
+	wait      time.Duration
+	slowCount int32
+	n         atomic.Int32
 }
 
 func (s *slowStart) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	io.ReadAll(r.Body)
-	s.n++
+	attempt := s.n.Add(1)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(200)
 	io.WriteString(w, `data: {"id":"s","choices":[{"index":0,"delta":{"role":"assistant"}}]}`+"\n\n")
 	w.(http.Flusher).Flush()
-	select {
-	case <-r.Context().Done():
-		return
-	case <-time.After(s.wait):
+	if s.slowCount == 0 || attempt <= s.slowCount {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(s.wait):
+		}
 	}
 	io.WriteString(w, `data: {"id":"s","choices":[{"index":0,"delta":{"content":"slow answer"},"finish_reason":"stop"}]}`+"\n\n"+"data: [DONE]\n\n")
 }
@@ -63,8 +68,8 @@ func TestGroupFirstTokenFailsOver(t *testing.T) {
 	if took := time.Since(began); took > 5*time.Second {
 		t.Fatalf("took %s", took)
 	}
-	if code != 200 || !strings.Contains(body, "from b") || strings.Contains(body, "slow answer") || a.n != 1 || b.n != 1 {
-		t.Fatalf("%d %s (a %d, b %d)", code, body, a.n, b.n)
+	if code != 200 || !strings.Contains(body, "from b") || strings.Contains(body, "slow answer") || a.n.Load() != 1 || b.n != 1 {
+		t.Fatalf("%d %s (a %d, b %d)", code, body, a.n.Load(), b.n)
 	}
 	r := s.trace.routes[len(s.trace.routes)-1]
 	if len(r.Tries) != 2 || r.Tries[0].Fail != failSlow || r.Tries[0].Rest != nil || r.Tries[1].Status != 200 {
@@ -79,14 +84,14 @@ func TestGroupFirstTokenFailsOver(t *testing.T) {
 		t.Fatalf("sent %d, ttft %d", last.Sent, last.TTFT)
 	}
 
-	// the last one left is waited for
+	// a lone member keeps retrying at FirstToken until an attempt answers
 	fresh(t)
-	a = &slowStart{wait: 2 * time.Second}
+	a = &slowStart{wait: 2 * time.Second, slowCount: 2}
 	slowOn(t, "a", a)
 	provider.SaveGroup(provider.Group{Name: "G", Members: []string{"a/m"}, Routing: provider.Ordered, FirstToken: 1})
 	s = New()
-	if code, body := postAs(t, s, "", `{"model":"group/g","stream":true,"messages":[{"role":"user","content":"hi"}]}`); code != 200 || !strings.Contains(body, "slow answer") {
-		t.Fatalf("last: %d %s", code, body)
+	if code, body := postAs(t, s, "", `{"model":"group/g","stream":true,"messages":[{"role":"user","content":"hi"}]}`); code != 200 || !strings.Contains(body, "slow answer") || a.n.Load() != 3 {
+		t.Fatalf("last: %d %s (a %d)", code, body, a.n.Load())
 	}
 
 	// a member that answers in time is kept
@@ -99,6 +104,118 @@ func TestGroupFirstTokenFailsOver(t *testing.T) {
 	s = New()
 	if code, body := postAs(t, s, "", `{"model":"group/g","stream":true,"messages":[{"role":"user","content":"hi"}]}`); code != 200 || !strings.Contains(body, "slow answer") || b.n != 0 {
 		t.Fatalf("in time: %d %s (b %d)", code, body, b.n)
+	}
+}
+
+func TestGroupFirstVisibleTextWaitsPastReasoning(t *testing.T) {
+	fresh(t)
+	reasoning := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		event, _ := json.Marshal(map[string]any{"id": "a", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"reasoning_content": "thinking"}}}})
+		io.WriteString(w, "data: "+string(event)+"\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+		event, _ = json.Marshal(map[string]any{"id": "a", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": "slow answer"}, "finish_reason": "stop"}}})
+		io.WriteString(w, "data: "+string(event)+"\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(reasoning.Close)
+	if err := provider.Save(provider.Provider{ID: "a", Name: "A", Key: "ka", Models: []string{"m"}, Chat: reasoning.URL + "/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	backup := &scripted{replies: []reply{{200, "text/event-stream", chatStreamOK}}}
+	scriptedOn(t, "b", provider.Chat, backup)
+	if err := provider.SaveGroup(provider.Group{Name: "G", Members: []string{"a/m", "b/m"}, Routing: provider.Ordered, FirstToken: 1, FirstTokenMode: provider.FirstTokenText}); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	started := time.Now()
+	code, body := postAs(t, s, "", "{\"model\":\"group/g\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}")
+	if took := time.Since(started); took > 5*time.Second {
+		t.Fatalf("took %s; the reasoning-only try should be cut after 1s", took)
+	}
+	if code != http.StatusOK || !strings.Contains(body, "from b") || strings.Contains(body, "thinking") || strings.Contains(body, "slow answer") || backup.n != 1 {
+		t.Fatalf("%d %s (backup asked %d times)", code, body, backup.n)
+	}
+	tries := lastRoute(s).Tries
+	if len(tries) != 2 || tries[0].Fail != failSlow || !strings.Contains(tries[0].Error, "visible text or a tool call") || tries[1].Status != http.StatusOK {
+		t.Fatalf("tries %+v", tries)
+	}
+}
+
+func TestGroupFirstVisibleTextKeepsAVisibleStart(t *testing.T) {
+	fresh(t)
+	first := &slowStart{wait: 100 * time.Millisecond}
+	backup := &scripted{replies: []reply{{200, "text/event-stream", chatStreamOK}}}
+	slowOn(t, "a", first)
+	scriptedOn(t, "b", provider.Chat, backup)
+	if err := provider.SaveGroup(provider.Group{Name: "G", Members: []string{"a/m", "b/m"}, Routing: provider.Ordered, FirstToken: 1, FirstTokenMode: provider.FirstTokenText}); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	code, body := postAs(t, s, "", "{\"model\":\"group/g\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}")
+	if code != http.StatusOK || !strings.Contains(body, "slow answer") || backup.n != 0 {
+		t.Fatalf("%d %s (backup asked %d times)", code, body, backup.n)
+	}
+}
+
+func TestGroupFirstVisibleTextAcceptsToolCall(t *testing.T) {
+	fresh(t)
+	toolEvent, _ := json.Marshal(map[string]any{"id": "a", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "call_1", "type": "function", "function": map[string]any{"name": "lookup", "arguments": "{}"}}}}, "finish_reason": "tool_calls"}}})
+	tool := &scripted{replies: []reply{{200, "text/event-stream", "data: " + string(toolEvent) + "\n\ndata: [DONE]\n\n"}}}
+	scriptedOn(t, "a", provider.Chat, tool)
+	backup := &scripted{replies: []reply{{200, "text/event-stream", chatStreamOK}}}
+	scriptedOn(t, "b", provider.Chat, backup)
+	if err := provider.SaveGroup(provider.Group{Name: "G", Members: []string{"a/m", "b/m"}, Routing: provider.Ordered, FirstToken: 1, FirstTokenMode: provider.FirstTokenText}); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	code, body := postAs(t, s, "", "{\"model\":\"group/g\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}")
+	if code != http.StatusOK || !strings.Contains(body, "lookup") || backup.n != 0 {
+		t.Fatalf("%d %s (backup asked %d times)", code, body, backup.n)
+	}
+	tries := lastRoute(s).Tries
+	if len(tries) != 1 || tries[0].Status != http.StatusOK {
+		t.Fatalf("tries %+v", tries)
+	}
+}
+
+func TestVisibleTextEventAcrossProtocols(t *testing.T) {
+	encode := func(value any) []byte {
+		body, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(append([]byte("data: "), body...), []byte("\n\n")...)
+	}
+	cases := []struct {
+		name  string
+		event any
+		want  bool
+	}{
+		{"chat blank", map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": "  \n"}}}}, false},
+		{"chat reasoning", map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"reasoning_content": "thinking"}}}}, false},
+		{"chat text", map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": "answer"}}}}, true},
+		{"responses text", map[string]any{"type": "response.output_text.delta", "delta": "answer"}, true},
+		{"anthropic text", map[string]any{"type": "content_block_delta", "delta": map[string]any{"type": "text_delta", "text": "answer"}}, true},
+		{"gemini thought", map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"parts": []any{map[string]any{"text": "thinking", "thought": true}}}}}}, false},
+		{"gemini text with event name", map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"parts": []any{map[string]any{"text": "answer"}}}}}}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := visibleTextEvent(encode(c.event)); got != c.want {
+				t.Fatalf("visibleTextEvent = %v, want %v", got, c.want)
+			}
+		})
+	}
+	toolEvent := encode(map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"parts": []any{map[string]any{"functionCall": map[string]any{"name": "lookup", "args": map[string]any{}}}}}}}})
+	if !firstVisibleToolCall(toolEvent) {
+		t.Fatal("Gemini function call did not count as a visible start")
 	}
 }
 
@@ -132,8 +249,8 @@ func TestNestedGroupFirstToken(t *testing.T) {
 			if took := time.Since(began); took > 5*time.Second {
 				t.Fatalf("took %s", took)
 			}
-			if code != 200 || !strings.Contains(body, "from b") || a.n != 1 || b.n != 1 {
-				t.Fatalf("%d %s (a %d, b %d)", code, body, a.n, b.n)
+			if code != 200 || !strings.Contains(body, "from b") || a.n.Load() != 1 || b.n != 1 {
+				t.Fatalf("%d %s (a %d, b %d)", code, body, a.n.Load(), b.n)
 			}
 			r := s.trace.routes[len(s.trace.routes)-1]
 			if len(r.Tries) != 2 || r.Tries[0].Fail != failSlow || !strings.HasSuffix(r.Tries[0].Error, "no first token in 1s") {
@@ -214,13 +331,68 @@ func TestNestedRuleKeepsFirstToken(t *testing.T) {
 				}
 				return
 			}
-			if code != 200 || !strings.Contains(body, "from b") || a.n != 1 || b.n != 1 {
-				t.Fatalf("%d %s (a %d, b %d) %+v", code, body, a.n, b.n, r.Tries)
+			if code != 200 || !strings.Contains(body, "from b") || a.n.Load() != 1 || b.n != 1 {
+				t.Fatalf("%d %s (a %d, b %d) %+v", code, body, a.n.Load(), b.n, r.Tries)
 			}
 			if len(r.Tries) != 2 || r.Tries[0].Fail != failSlow || !strings.HasSuffix(r.Tries[0].Error, "no first token in 1s") {
 				t.Fatalf("tries: %+v", r.Tries)
 			}
 		})
+	}
+}
+
+// A nested group's rule keeps the group's slow-start mode too: a
+// reasoning-only start is let go at the inner group's FirstToken and the
+// next member answers, rather than the default "any content" rule waiting
+// for the reasoning to turn into text.
+func TestNestedRuleKeepsFirstTokenMode(t *testing.T) {
+	fresh(t)
+	reasoning := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		event, _ := json.Marshal(map[string]any{"id": "a", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"reasoning_content": "thinking"}}}})
+		io.WriteString(w, "data: "+string(event)+"\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+		event, _ = json.Marshal(map[string]any{"id": "a", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": "slow answer"}, "finish_reason": "stop"}}})
+		io.WriteString(w, "data: "+string(event)+"\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(reasoning.Close)
+	if err := provider.Save(provider.Provider{ID: "a", Name: "A", Key: "ka", Models: []string{"m"}, Chat: reasoning.URL + "/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	backup := &scripted{replies: []reply{{200, "text/event-stream", chatStreamOK}}}
+	scriptedOn(t, "b", provider.Chat, backup)
+	if err := provider.SaveGroup(provider.Group{
+		ID: "in", Name: "In", Members: []string{"a/m", "b/m"}, Routing: provider.Ordered,
+		FirstToken: 1, FirstTokenMode: provider.FirstTokenText,
+		Rules: []provider.Rule{{Use: "a/m", Tokens: 1}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SaveGroup(provider.Group{ID: "g", Name: "G", Members: []string{"group/in"}, Routing: provider.Ordered}); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	began := time.Now()
+	code, body := postAs(t, s, "", `{"model":"group/g","stream":true,"messages":[{"role":"user","content":"review this code"}]}`)
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("took %s; the reasoning-only nested try should be cut after 1s", took)
+	}
+	if code != http.StatusOK || !strings.Contains(body, "from b") || strings.Contains(body, "thinking") || strings.Contains(body, "slow answer") || backup.n != 1 {
+		t.Fatalf("%d %s (backup asked %d times)", code, body, backup.n)
+	}
+	r := lastRoute(s)
+	if len(r.Nested) == 0 || r.Nested[len(r.Nested)-1].Rule == nil {
+		t.Fatalf("no nested rule hit: %+v", r)
+	}
+	if len(r.Tries) != 2 || r.Tries[0].Fail != failSlow || !strings.Contains(r.Tries[0].Error, "visible text or a tool call") || r.Tries[1].Status != http.StatusOK {
+		t.Fatalf("tries %+v", r.Tries)
 	}
 }
 
@@ -246,6 +418,35 @@ func TestHomeCandsWaits(t *testing.T) {
 		homeCands(cs, []provider.Member{m}, nil, c.above)
 		if cs[0].firstToken != c.first || cs[0].patience != c.patience {
 			t.Errorf("%s: first token %d, patience %d; want %d, %d", c.name, cs[0].firstToken, cs[0].patience, c.first, c.patience)
+		}
+		if len(m.Via) != len(c.via) {
+			t.Errorf("%s: the member's own groups changed", c.name)
+		}
+	}
+}
+
+// homeCands carries the slow-start mode from the innermost group that sets
+// one, including the groups above a nested rule's own.
+func TestHomeCandsFirstTokenMode(t *testing.T) {
+	group := func(mode string) provider.Group {
+		return provider.Group{ID: "x", FirstTokenMode: mode}
+	}
+	for _, c := range []struct {
+		name       string
+		above, via []provider.Group
+		want       string
+	}{
+		{"none sets one", []provider.Group{group("")}, nil, ""},
+		{"above", []provider.Group{group(provider.FirstTokenText)}, nil, provider.FirstTokenText},
+		{"further in", []provider.Group{group(provider.FirstTokenText)}, []provider.Group{group(provider.FirstTokenContent)}, provider.FirstTokenContent},
+		{"further in sets none", []provider.Group{group(provider.FirstTokenText), group(provider.FirstTokenContent)}, []provider.Group{group("")}, provider.FirstTokenContent},
+		{"outer unset keeps inner", []provider.Group{group("")}, []provider.Group{group(provider.FirstTokenText)}, provider.FirstTokenText},
+	} {
+		m := provider.Member{Provider: provider.Provider{ID: "a"}, Model: "alpha", Via: c.via}
+		cs := []candidate{{rest: "a", model: "alpha", firstTokenMode: provider.FirstTokenText}}
+		homeCands(cs, []provider.Member{m}, nil, c.above)
+		if cs[0].firstTokenMode != c.want {
+			t.Errorf("%s: first token mode %q, want %q", c.name, cs[0].firstTokenMode, c.want)
 		}
 		if len(m.Via) != len(c.via) {
 			t.Errorf("%s: the member's own groups changed", c.name)
