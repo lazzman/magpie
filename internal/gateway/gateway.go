@@ -6014,6 +6014,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if firstToken == 0 && isGroup {
 			firstToken = g.FirstTokenOr()
 		}
+		firstTokenMode := c.firstTokenMode
+		if firstTokenMode == "" && isGroup {
+			firstTokenMode = g.FirstTokenMode
+		}
+		firstTextWait := firstTokenMode == provider.FirstTokenText
 		if c.p.FirstToken > 0 {
 			// the provider's own, in a group or not: its next key or
 			// account, or the next member, is asked (GoForceX on X)
@@ -6023,9 +6028,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// and asked again on a connection of its own, the second time
 		// waited for (uk.jent on Discord): a stream stalled before its
 		// first token on a vendor's busy connection mostly starts at once
-		// on a new one. Not when a group's walk has less than that left
-		lastCut := firstToken > 0 && last && streams && !pass && !lastCutDone &&
-			(!isGroup || groupBudget-time.Since(walkBegan) >= time.Duration(firstToken)*time.Second)
+		// on a new one. A single candidate keeps retrying at FirstToken
+		// on a new connection until it starts, fails, or the client cancels
+		singleCandidate := len(cands) == 1
+		lastCut := firstToken > 0 && last && streams && !pass &&
+			(singleCandidate || !lastCutDone && (!isGroup || groupBudget-time.Since(walkBegan) >= time.Duration(firstToken)*time.Second))
 		// (held for as many asks again as the user's count has, #10287)
 		hw := newHoldWriter(w, kept.sent || !pass && (!last || lastCut || len(briefLeft) > 0 || len(strictLeft) > 0 || again < max(lastRetries, rateRetries, rulesOf(c.p).count) || other != nil || spent != nil || last && len(heldAtCap(pl.left)) > 0 || autoPicks(c) && repicked < 2 ||
 			patience > 0 && rounds < replanRounds && (waitFrom.IsZero() || time.Since(waitFrom) < patience) || wantWhole || reviewed ||
@@ -6103,12 +6110,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if firstToken > 0 && (!last || lastCut) && streams && !pass {
 			// slow to start, the next member is asked (Group.FirstToken)
 			hw.firstWait = time.Duration(firstToken) * time.Second
-			if left := groupBudget - time.Since(walkBegan); isGroup && left < hw.firstWait {
+			hw.firstTextWait = firstTextWait
+			if left := groupBudget - time.Since(walkBegan); isGroup && !singleCandidate && left < hw.firstWait {
 				// the members before it used the walk's time: it gets
 				// what is left, so the walk ends before the client's
 				hw.firstWait, hw.budgeted = max(left, time.Millisecond), true
 			}
-			if isGroup {
+			if isGroup && !singleCandidate {
 				hw.firstBy = walkBegan.Add(groupBudget)
 			}
 		}
@@ -7130,7 +7138,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// rest the first time, a long prompt being slow to start
 			// anywhere; slow again and again, its model rests on this
 			// account (restSlow)
-			call.Status, call.Error = http.StatusGatewayTimeout, fmt.Sprintf("%s: no first token in %ds", c.p.Name, firstToken)
+			waitFor := "first token"
+			if hw.firstTextWait {
+				waitFor = "visible text or a tool call"
+			}
+			call.Status, call.Error = http.StatusGatewayTimeout, fmt.Sprintf("%s: no %s in %ds", c.p.Name, waitFor, firstToken)
 			try.Status, try.Error, try.Fail = call.Status, call.Error, failSlow
 			// a member left out as resting only for a while (briefLeftOf)
 			// is asked next, as after a failure, before the last one is
@@ -7142,12 +7154,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				}
 			}
 			if lastCut && !leftOut {
-				// the last one left: asked again, once, on a connection
-				// dialled for it (netproxy.Fresh), and waited for. It
+				// the last one left: asked again on a connection dialled for
+				// it (netproxy.Fresh). A single candidate keeps retrying at
+				// FirstToken; the last of several is asked once, then waited for. It
 				// doesn't rest: it is the only one there is, and one slow
 				// start is the stalled connection's as much as its own.
 				// Its vendor may bill the try let go
-				lastCutDone, freshNext = true, r.Context().Err() == nil
+				if !singleCandidate {
+					lastCutDone = true
+				}
+				freshNext = r.Context().Err() == nil
 			} else if hw.budgeted {
 				// cut short by the walk's budget, not slow of its own
 				// accord: nobody rests for it

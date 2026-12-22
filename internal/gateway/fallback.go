@@ -107,6 +107,9 @@ type candidate struct {
 	// member is in that sets one (#2246): a group in a group times its own
 	// members' first tokens, the group asked for only those that set none
 	firstToken int
+	// firstTokenMode follows the innermost group that sets a first-token
+	// mode; empty follows the group asked for or defaults to content.
+	firstTokenMode string
 	// patience is the Patience of the innermost group of those the member
 	// is in that sets one (#2410): a group in a group waits out its own
 	// members' busy failures, the group asked for only those that set none;
@@ -1046,6 +1049,15 @@ func innerFirstToken(m provider.Member) int {
 	return 0
 }
 
+func innerFirstTokenMode(m provider.Member) string {
+	for i := len(m.Via) - 1; i >= 0; i-- {
+		if m.Via[i].FirstTokenMode != "" {
+			return m.Via[i].FirstTokenMode
+		}
+	}
+	return ""
+}
+
 // innerPatience is the Patience of the innermost group m is in (m.Via,
 // the outermost first) that sets one (#2410), 0 for none: PatienceOff
 // (-1) counts as set, so an inner Off stops replan for that member.
@@ -1093,6 +1105,7 @@ func planLevel(root, g provider.Group, ms []provider.Member, depth int, from pro
 			for i := range l {
 				l[i].effort, l[i].levels, l[i].effortMap, l[i].fast, l[i].ultra = m.Effort, m.Levels, m.EffortMap, m.Fast, m.Ultra
 				l[i].firstToken = innerFirstToken(m)
+				l[i].firstTokenMode = innerFirstTokenMode(m)
 				l[i].redact = m.Masking()
 				l[i].patience = innerPatience(m)
 				l[i].caps = caps
@@ -4001,8 +4014,10 @@ type holdWriter struct {
 	// firstWait is how long a try may take to its first content before
 	// the next member is asked (Group.FirstToken), 0 for as long as it
 	// takes; slow says it took longer, and was let go with nothing sent
-	firstWait time.Duration
-	slow      bool
+	firstWait     time.Duration
+	firstTextWait bool
+	firstText     bool
+	slow          bool
 	// sending is how long the try's bodies have been going up, up to now
 	// (netTrace.sending), which firstWait doesn't count: the vendor can't
 	// begin its answer before it has the question. firstBy is when the try
@@ -4692,7 +4707,7 @@ func (h *holdWriter) scan() {
 			h.buffered = true
 			continue
 		case eventThinking:
-			if h.thinkingShown && !h.wantWhole {
+			if h.thinkingShown && !h.wantWhole && !h.firstTextWait {
 				h.thoughtThrough = h.hold
 				h.flow()
 				return
@@ -4721,6 +4736,23 @@ func (h *holdWriter) scan() {
 					h.stop()
 				}
 				return
+			}
+		}
+		if h.firstTextWait && !h.firstText {
+			if firstVisibleToolCall(rest[:end]) {
+				h.firstText, h.calls = true, true
+				h.spoke = true
+				if !h.wantWhole {
+					h.flow()
+					return
+				}
+			} else if visibleTextEvent(rest[:end]) {
+				h.firstText = true
+				h.spoke = true
+				if !h.wantWhole {
+					h.flow()
+					return
+				}
 			}
 		}
 		if !h.wantWhole {
@@ -4756,7 +4788,7 @@ func (h *holdWriter) scan() {
 	if h.wantWhole {
 		return
 	}
-	if h.alive.tooQuiet(0) {
+	if h.alive.tooQuiet(0) && (!h.firstTextWait || h.firstWaitDone()) {
 		// Codex has gone as long as it waits for an event: what is held
 		// goes now, or it hangs up (agentQuietMost)
 		h.flow()
@@ -4779,11 +4811,18 @@ func (h *holdWriter) scan() {
 	}
 	// a group that asks the next member when one is slow to start holds
 	// the stream until then, for nothing of it to have reached the agent
-	waiting := h.firstWait > 0 && h.first.first == 0
+	waiting := h.firstWait > 0 && !h.firstWaitDone()
 	if waiting {
 		longest = max(longest, h.firstWait+time.Second)
 	}
 	if h.held.Len() > holdMost || time.Since(h.since) > longest {
+		if h.firstTextWait && !h.firstWaitDone() {
+			h.slow = true
+			if h.stop != nil {
+				h.stop()
+			}
+			return
+		}
 		h.flow()
 		return
 	}
@@ -5578,7 +5617,7 @@ func (h *holdWriter) keepQuiet() {
 		h.endStuck(time.Since(h.heard))
 		return
 	}
-	if !h.passing && h.stream && h.failure == 0 && !h.whole && !h.wantWhole && h.held.Len() > 0 && h.alive.tooQuiet(0) {
+	if !h.passing && h.stream && h.failure == 0 && !h.whole && !h.wantWhole && h.held.Len() > 0 && h.alive.tooQuiet(0) && (!h.firstTextWait || h.firstWaitDone()) {
 		// a stream held while its vendor is quiet: Codex would hang up
 		// before the next event let it through (agentQuietMost)
 		h.flow()
@@ -5639,8 +5678,13 @@ func (h *holdWriter) endStuck(quiet time.Duration) {
 // watch need know: its first content, anything sent on to the agent,
 // a failure, or a reply that isn't streamed.
 func (h *holdWriter) started() bool {
+	if h.firstTextWait {
+		return h.firstText || h.passing || h.ended || h.failure != 0 || h.whole || h.status >= 400
+	}
 	return h.first.first != 0 || h.passing || h.ended || h.failure != 0 || h.whole || h.status >= 400
 }
+
+func (h *holdWriter) firstWaitDone() bool { return h.started() }
 
 // endedIncomplete says a Responses event ends its reply cut short —
 // response.incomplete, or a completed one whose status says so — and why:
@@ -5731,6 +5775,128 @@ const (
 	// one (scan)
 	eventBlank
 )
+
+func visibleJSONText(raw json.RawMessage) bool {
+	var text string
+	return json.Unmarshal(raw, &text) == nil && strings.TrimSpace(text) != ""
+}
+
+func visibleContent(raw json.RawMessage) bool {
+	if visibleJSONText(raw) {
+		return true
+	}
+	var parts []json.RawMessage
+	if json.Unmarshal(raw, &parts) == nil {
+		for _, part := range parts {
+			if visibleContent(part) {
+				return true
+			}
+		}
+		return false
+	}
+	var object map[string]json.RawMessage
+	if json.Unmarshal(raw, &object) != nil {
+		return false
+	}
+	var thought bool
+	_ = json.Unmarshal(object["thought"], &thought)
+	if thought {
+		return false
+	}
+	if visibleJSONText(object["text"]) || visibleJSONText(object["refusal"]) {
+		return true
+	}
+	return visibleContent(object["content"])
+}
+
+func visibleTextEvent(ev []byte) bool {
+	name, data := eventPartsBytes(ev)
+	var event map[string]json.RawMessage
+	if json.Unmarshal(data, &event) != nil {
+		return false
+	}
+	var typ string
+	_ = json.Unmarshal(event["type"], &typ)
+	if typ == "" {
+		typ = string(name)
+	}
+	switch typ {
+	case "content_block_delta":
+		var delta map[string]json.RawMessage
+		_ = json.Unmarshal(event["delta"], &delta)
+		return visibleJSONText(delta["text"])
+	case "content_block_start":
+		var block map[string]json.RawMessage
+		_ = json.Unmarshal(event["content_block"], &block)
+		var blockType string
+		_ = json.Unmarshal(block["type"], &blockType)
+		return blockType == "text" && visibleJSONText(block["text"])
+	case "response.output_text.delta", "response.refusal.delta":
+		return visibleJSONText(event["delta"])
+	case "response.output_text.done", "response.refusal.done":
+		return visibleJSONText(event["text"]) || visibleJSONText(event["refusal"])
+	case "response.content_part.added", "response.content_part.done":
+		return visibleContent(event["part"])
+	case "response.output_item.added", "response.output_item.done":
+		var item map[string]json.RawMessage
+		_ = json.Unmarshal(event["item"], &item)
+		var itemType string
+		_ = json.Unmarshal(item["type"], &itemType)
+		return itemType == "message" && visibleContent(item["content"])
+	}
+	if len(event["candidates"]) > 0 {
+		var candidates []map[string]json.RawMessage
+		if json.Unmarshal(event["candidates"], &candidates) == nil {
+			for _, candidate := range candidates {
+				var content map[string]json.RawMessage
+				_ = json.Unmarshal(candidate["content"], &content)
+				if visibleContent(content["parts"]) {
+					return true
+				}
+			}
+		}
+	}
+	var choices []map[string]json.RawMessage
+	if json.Unmarshal(event["choices"], &choices) == nil {
+		for _, choice := range choices {
+			var delta map[string]json.RawMessage
+			_ = json.Unmarshal(choice["delta"], &delta)
+			if visibleContent(delta["content"]) || visibleContent(delta["refusal"]) || visibleContent(choice["text"]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func firstVisibleToolCall(ev []byte) bool {
+	if callBegins(ev) {
+		return true
+	}
+	_, data := eventPartsBytes(ev)
+	var event map[string]json.RawMessage
+	if json.Unmarshal(data, &event) != nil {
+		return false
+	}
+	var candidates []map[string]json.RawMessage
+	if json.Unmarshal(event["candidates"], &candidates) != nil {
+		return false
+	}
+	for _, candidate := range candidates {
+		var content map[string]json.RawMessage
+		_ = json.Unmarshal(candidate["content"], &content)
+		var parts []map[string]json.RawMessage
+		if json.Unmarshal(content["parts"], &parts) != nil {
+			continue
+		}
+		for _, part := range parts {
+			if len(part["functionCall"]) > 0 && string(part["functionCall"]) != "null" && string(part["functionCall"]) != "{}" {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // emptyEnded is what a try whose reply ended with nothing in it — no
 // text and no call, reasoning at most — fails with while a routing group's

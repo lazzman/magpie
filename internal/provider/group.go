@@ -178,6 +178,11 @@ func (g Group) Waits() time.Duration {
 // 0 is a group that sets nothing, which follows that default.
 const FirstTokenWait = -1
 
+const (
+	FirstTokenContent = "content"
+	FirstTokenText    = "text"
+)
+
 // FirstTokenLongest is the most seconds a provider's own FirstToken may
 // give a reply to begin: the gateway gives a vendor 10 minutes to send
 // its headers (upstreamHeaderWait).
@@ -291,6 +296,10 @@ type Group struct {
 	// asked again on a new connection, then waited for; the slow one
 	// doesn't rest.
 	FirstToken int `json:"firstToken,omitempty"`
+	// FirstTokenMode chooses what satisfies FirstToken: empty follows the
+	// enclosing group, or defaults to any content; text waits for visible
+	// non-blank text or a tool call.
+	FirstTokenMode string `json:"firstTokenMode,omitempty"`
 	// Patience is how many seconds more a request may be kept, once every
 	// member has failed and nothing of a reply has been sent, for the
 	// members that failed in a way that passes —
@@ -2980,6 +2989,11 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	}
 	g.Note = CleanNote(g.Note)
 	g.FirstToken = max(g.FirstToken, FirstTokenWait)
+	switch g.FirstTokenMode {
+	case "", FirstTokenContent, FirstTokenText:
+	default:
+		return Group{}, fmt.Errorf("first-token-mode must be default, content or text, not %q", g.FirstTokenMode)
+	}
 	if g.Sink {
 		g.NoSink = false
 	}

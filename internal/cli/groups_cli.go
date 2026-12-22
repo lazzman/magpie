@@ -28,6 +28,7 @@ const groupUsage = `usage:
                                           note='for the work key'; empty clears it),
                                           models (the whole list, in order, patterns too),
                                           models+=<m>[,m2…] (append), models-=<m>[,m2…] (drop), routing, stays,
+                                          first-token-mode=default|content|text (what ends a slow-start wait),
                                           context (how long a request agents are told it takes: 272k; smallest
                                           is its smallest model's; empty is its largest model's),
                                           compact (where Codex and Claude Code compact a conversation on it: 200k;
@@ -630,6 +631,17 @@ func applyGroupPairs(g *provider.Group, pairs []string, resolve func(string) (st
 			g.Routing, err = parseRouting(v)
 		case "stays", "stay", "affinity":
 			g.Affinity, err = parseStays(v)
+		case "first-token-mode", "firsttokenmode":
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "", "default":
+				g.FirstTokenMode = ""
+			case "content", "any":
+				g.FirstTokenMode = provider.FirstTokenContent
+			case "text", "visible-text":
+				g.FirstTokenMode = provider.FirstTokenText
+			default:
+				err = fmt.Errorf("first-token-mode is default, content or text, not %q", v)
+			}
 		case "context":
 			// what agents are told the group takes; empty or 0 is its
 			// largest model's again

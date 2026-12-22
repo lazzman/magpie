@@ -37,8 +37,8 @@ func TestGroupFirstTokenFollowsTheDefault(t *testing.T) {
 	if took := time.Since(began); took > 5*time.Second {
 		t.Fatalf("took %s", took)
 	}
-	if code != 200 || !strings.Contains(body, "from b") || a.n != 1 || b.n != 1 {
-		t.Fatalf("default: %d %s (a %d, b %d)", code, body, a.n, b.n)
+	if code != 200 || !strings.Contains(body, "from b") || a.n.Load() != 1 || b.n != 1 {
+		t.Fatalf("default: %d %s (a %d, b %d)", code, body, a.n.Load(), b.n)
 	}
 
 	// the group's own Wait wins over the default
