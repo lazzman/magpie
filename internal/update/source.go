@@ -1,20 +1,40 @@
 package update
 
-import "github.com/yetone/magpie/internal/settings"
+import (
+	"os"
+	"strings"
 
-// Source is Settings' update source, "" when it is automatic: the
-// usemagpie.ai feed, then GitHub when the feed can't be reached
-// (fallback.go). settings.UpdateSourceSite never goes to GitHub, and
-// settings.UpdateSourceGitHub never to usemagpie.ai (RootSir and Sakugar_
-// on X: the site's download is slow): not for the release, on any channel
-// (coldin04 on X), its files or the notes. Whichever it is, the release goes
-// through Release.verify: the same ed25519 signature over SHA256SUMS, the
-// version inside it and every file's hash from it. MAGPIE_UPDATE_FEED, a
-// test's feed, is never overridden by it.
+	"github.com/yetone/magpie/internal/settings"
+)
+
+// Source is Settings' effective update source: automatic uses the personal
+// GitHub Release mirror, as settings.UpdateSourceGitHub does. A custom
+// feed keeps automatic file routing as before. The explicit
+// settings.UpdateSourceSite choice keeps the site's original behavior.
+// Every release still goes through Release.verify with the original
+// Ed25519 key, version and signed checksums. MAGPIE_UPDATE_FEED, a test's
+// feed, is never overridden by it.
 func Source() string {
-	switch s := settings.Shared().UpdateSource; s {
+	switch source := settings.Shared().UpdateSource; source {
 	case settings.UpdateSourceSite, settings.UpdateSourceGitHub:
-		return s
+		return source
 	}
-	return ""
+	if os.Getenv("MAGPIE_UPDATE_FEED") != "" {
+		return ""
+	}
+	return settings.UpdateSourceGitHub
+}
+
+func personalAsset(asset Asset) Asset {
+	if Source() != settings.UpdateSourceGitHub {
+		return asset
+	}
+	prefix := githubWeb + "/" + attestRepo + "/releases/download/"
+	for _, address := range []*string{&asset.URL, &asset.GitHub} {
+		if rest, ok := strings.CutPrefix(*address, prefix); ok {
+			*address = githubWeb + "/" + releaseRepo + "/releases/download/" + rest
+			asset.API = ""
+		}
+	}
+	return asset
 }

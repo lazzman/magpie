@@ -34,7 +34,7 @@ type fallbackWorld struct {
 	// newest is the tag /releases/latest names when set: a release newer
 	// than the one signed here, which a channel must never be handed
 	newest string
-	// picks are the channels' files on channelsRef ({"version": …}); one
+	// picks are the channels' files in the latest Release ({"version": …}); one
 	// not here is a 404
 	picks       map[string]string
 	latestHits  atomic.Int32
@@ -47,33 +47,32 @@ type fallbackWorld struct {
 
 func newFallbackWorld(t *testing.T, version string) *fallbackWorld {
 	t.Helper()
-	w := &fallbackWorld{body: []byte("the new magpie"), asset: BinaryAsset()}
+	body, err := os.ReadFile(filepath.Join("testdata", "personal", "v0.1.7136", "SHA256SUMS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := os.ReadFile(filepath.Join("testdata", "personal", "v0.1.7136", "attestations.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &fallbackWorld{body: body, asset: BinaryAsset()}
 	h := sha256.Sum256(w.body)
 	w.sums = hex.EncodeToString(h[:]) + "  " + w.asset + "\n" + strings.Repeat("ab", 32) + "  other-file\n"
 	pub, priv, _ := ed25519.GenerateKey(nil)
-	old := signingKey
-	signingKey = base64.StdEncoding.EncodeToString(pub)
-	t.Cleanup(func() { signingKey = old })
+	oldKey, oldPersonalKey, oldPersonalID := signingKey, personalSigningKey, personalAttestID
+	pubText := base64.StdEncoding.EncodeToString(pub)
+	signingKey, personalSigningKey = pubText, pubText
+	personalAttestID = attestID
+	t.Cleanup(func() {
+		signingKey, personalSigningKey, personalAttestID = oldKey, oldPersonalKey, oldPersonalID
+	})
 	w.sig = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte("magpie release "+version+"\n"+w.sums)))
 
 	tag := "v" + version
 	dl := "/" + releaseRepo + "/releases/download/" + tag + "/"
 	w.picks = map[string]string{}
 	w.srv = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if ch, ok := strings.CutPrefix(r.URL.Path, "/repos/"+channelsRepo+"/contents/"); ok {
-			w.pickAPIHits.Add(1)
-			body, ok := w.picks[strings.TrimSuffix(ch, ".json")]
-			switch {
-			case w.limited:
-				http.Error(rw, "rate limit exceeded", 403)
-			case !ok || r.URL.Query().Get("ref") != channelsRef || r.Header.Get("Accept") != "application/vnd.github.raw":
-				http.NotFound(rw, r)
-			default:
-				rw.Write([]byte(body))
-			}
-			return
-		}
-		if ch, ok := strings.CutPrefix(r.URL.Path, "/"+channelsRepo+"/raw/"+channelsRef+"/"); ok {
+		if ch, ok := strings.CutPrefix(r.URL.Path, "/"+releaseRepo+"/releases/latest/download/"); ok {
 			w.pickRawHits.Add(1)
 			if body, ok := w.picks[strings.TrimSuffix(ch, ".json")]; ok {
 				rw.Write([]byte(body))
@@ -124,6 +123,8 @@ func newFallbackWorld(t *testing.T, version string) *fallbackWorld {
 		case dl + w.asset:
 			w.dlHits.Add(1)
 			rw.Write(w.body)
+		case dl + siteBundles:
+			rw.Write(proof)
 		default:
 			http.NotFound(rw, r)
 		}
@@ -217,7 +218,7 @@ func TestGitHubFallbackRefusesABadSignature(t *testing.T) {
 func TestGitHubFallbackBindsTheVersion(t *testing.T) {
 	w := newFallbackWorld(t, "0.1.4000")
 	pub, priv, _ := ed25519.GenerateKey(nil)
-	signingKey = base64.StdEncoding.EncodeToString(pub)
+	personalSigningKey = base64.StdEncoding.EncodeToString(pub)
 	w.sig = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte("magpie release 0.1.3999\n"+w.sums)))
 	if _, err := Latest(context.Background()); err == nil {
 		t.Fatal("accepted a signature for another version")
@@ -234,9 +235,8 @@ func TestGitHubFallbackNeedsASignatureForOldVersionsToo(t *testing.T) {
 	}
 }
 
-// A feed that answers is used and GitHub isn't asked; a custom feed
-// (MAGPIE_UPDATE_FEED) never falls back.
-func TestGitHubIsOnlyAFallback(t *testing.T) {
+// A custom feed (MAGPIE_UPDATE_FEED) never falls back to the personal Release.
+func TestCustomFeedNeverFallsBackToGitHub(t *testing.T) {
 	w := newFallbackWorld(t, "0.1.4000")
 	t.Setenv("MAGPIE_UPDATE_FEED", siteFeed+"?mine")
 	if _, err := Latest(context.Background()); err == nil {

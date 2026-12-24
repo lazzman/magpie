@@ -332,8 +332,8 @@ type Settings struct {
 	SyncProxyCustom string `json:"syncProxyCustom,omitempty"`
 	// UpdateSource is where magpie's update is read and downloaded from
 	// (RootSir and Sakugar_ on X: usemagpie.ai's download is slow, or
-	// github.com is the one that works). "" is automatic: usemagpie.ai,
-	// then GitHub when it can't be reached; UpdateSourceSite never goes to
+	// github.com is the one that works). "" is automatic: the personal
+	// GitHub Release mirror; UpdateSourceSite never goes to
 	// GitHub; UpdateSourceGitHub never to usemagpie.ai, on every channel
 	// (Stable's and Daily's pick read from the copy GitHub keeps, coldin04
 	// on X). The release is held to its signature whichever source gave

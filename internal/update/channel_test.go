@@ -106,8 +106,8 @@ func TestStableNotesAreAll(t *testing.T) {
 }
 
 // Stable's and Daily's release is the site's pick, which GitHub keeps a
-// copy of (fallback.go): a failed feed goes on to GitHub on every channel,
-// and GitHub only skips the feed on every channel (coldin04 on X: Daily
+// copy of (fallback.go): automatic and GitHub only skip the feed on every
+// channel (coldin04 on X: Daily
 // and Stable asked usemagpie.ai on GitHub only).
 func TestEveryChannelFollowsTheSource(t *testing.T) {
 	t.Setenv("MAGPIE_UPDATE_FEED", "")
@@ -120,12 +120,12 @@ func TestEveryChannelFollowsTheSource(t *testing.T) {
 			t.Fatalf("%q: Picked %v, Channel %q", c.channel, Picked(), Channel())
 		}
 		sourceFor(t, "")
-		if !fallsBack(context.Background()) || githubOnly() {
-			t.Errorf("%q automatic: fallsBack %v, githubOnly %v", c.channel, fallsBack(context.Background()), githubOnly())
+		if !githubOnly() {
+			t.Errorf("%q automatic: githubOnly %v", c.channel, githubOnly())
 		}
 		sourceFor(t, settings.UpdateSourceGitHub)
-		if fallsBack(context.Background()) || !githubOnly() {
-			t.Errorf("%q GitHub only: fallsBack %v, githubOnly %v", c.channel, fallsBack(context.Background()), githubOnly())
+		if !githubOnly() {
+			t.Errorf("%q GitHub only: githubOnly %v", c.channel, githubOnly())
 		}
 	}
 }

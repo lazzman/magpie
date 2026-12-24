@@ -18,11 +18,11 @@ const assets = path.resolve(__dirname, "../assets");
 
 const words = {
   en: { row: "Download source", use: "Use a mirror…", save: "Save", github: "Remove mirror", change: "Change", bad: "full https:// address",
-    tip: "a file from the mirror that doesn't match it is not installed",
-    viaGitHub: "from usemagpie.ai, and from GitHub when that fails", viaMirror: "and through this mirror when that fails", failed: "through the mirror", official: "Download from GitHub" },
+    tip: "a file from the mirror that doesn't match them is not installed",
+    viaGitHub: "updates come from GitHub", viaMirror: "updates come through this mirror", failed: "through the mirror", official: "Download from GitHub" },
   zh: { row: "下载源", use: "使用镜像…", save: "保存", github: "不用镜像", change: "修改", bad: "完整的 https:// 地址",
     tip: "从镜像下载的文件如果与校验和不符，magpie 不会安装它",
-    viaGitHub: "从 usemagpie.ai 下载，失败时改从 GitHub 下载", viaMirror: "失败时经此镜像下载", failed: "经镜像", official: "改用官方下载" },
+    viaGitHub: "更新从 GitHub 下载", viaMirror: "更新经此镜像下载", failed: "经镜像", official: "改用官方下载" },
 };
 
 const M = "https://mirror.example/gh/";
@@ -185,7 +185,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const { page, row } = await open(browser, lang, ctl, errors);
         assert.equal((await row.locator(".name").innerText()).trim(), w.row);
         await row.locator(".sub", { hasText: w.viaGitHub }).waitFor();
-        assert.equal((await row.locator("code").innerText()).trim(), "usemagpie.ai");
+        assert.equal((await row.locator("code").innerText()).trim(), "github.com/lazzman/magpie-releases");
         // the tooltip's second half reads as a sentence (AlwaySleepyZzz on Discord)
         assert.ok((await row.locator(".sub").getAttribute("title")).includes(w.tip), "the tooltip says a mismatched mirror file is not installed");
         assert.equal(await page.locator("#about select").count(), 0, "no native select");

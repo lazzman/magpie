@@ -9,40 +9,21 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/source"
 )
 
-// A network that lets github.com through and nothing else (a company's
-// allow list: ssharpcc on X) can't reach usemagpie.ai's feed. When the
-// default feed fails, the newest release is read from GitHub itself:
-// yetone/magpie-releases' API, or, when the API is rate-limited, the
-// release page's redirect and the SHA256SUMS beside the files. Nothing
-// is configured. The result goes through Release.verify like the feed's,
-// and here a release must be signed whatever its version: the feed is the
-// only thing that may carry an unsigned old release, and this isn't the
-// feed. The files themselves are on github.com (Asset.GitHub), which
-// download already takes, with its API route.
-//
-// The Stable and Daily channels are the site's choice (a release a week,
-// a release a day), which GitHub's own release list can't give. The site
-// makes the pick and .github/workflows/channels.yml copies it each hour to
-// GitHub, as <channel>.json on yetone/magpie's channels branch
-// (channelsRepo, channelsRef): on Stable or Daily the release GitHub gives
-// is that pick's tag, never the newest (coldin04 on X: GitHub only on
-// Daily still asked usemagpie.ai, and couldn't update without it). The
-// pick names a version and nothing else; what is installed is held to the
-// signature as any other release is.
+// Automatic and GitHub-only updates read the personal GitHub Releases.
+// Its API supplies the newest tag; when rate-limited, the release page's
+// redirect and signed SHA256SUMS beside the files give the same result.
+// Stable and Daily use stable.json and daily.json in the latest mirrored
+// Release, never the newest binary as a substitute for a missing pick.
+// Each personal release is verified with the personal Ed25519 signing key,
+// SHA-256 digest and macOS code-signing identity.
 
 // releaseRepo is where releases are published.
-const releaseRepo = "yetone/magpie-releases"
-
-// feedWait is how long the feed has to answer when GitHub stands behind
-// it: a network that drops usemagpie.ai's packets would otherwise hold
-// the check for the client's ten minutes. A var for tests.
-var feedWait = 20 * time.Second
+const releaseRepo = "lazzman/magpie-releases"
 
 // siteFeed is the default feed; a var for tests.
 var siteFeed = Site + "/api/latest"
@@ -50,23 +31,9 @@ var siteFeed = Site + "/api/latest"
 // maxSmall bounds SHA256SUMS and its signature.
 const maxSmall = 1 << 20
 
-// channelsRepo and channelsRef are where GitHub keeps each channel's pick:
-// <channel>.json ({"version": "0.1.5000", "urgent": false}) on that
-// branch. Vars for tests.
-var (
-	channelsRepo = "yetone/magpie"
-	channelsRef  = "channels"
-)
-
-// fallsBack says whether a failed feed goes on to GitHub: the default
-// feed, on every channel, and not an ask already cancelled.
-func fallsBack(ctx context.Context) bool {
-	return ctx.Err() == nil && Feed() == siteFeed && Source() == ""
-}
-
 // githubOnly says whether the release is read from GitHub alone, with no
-// try at the feed: Settings' GitHub only, on the default feed, on every
-// channel (Stable's and Daily's pick read from GitHub too).
+// try at the feed: automatic or GitHub only, on the default feed, on every
+// channel. A custom feed remains a custom feed.
 func githubOnly() bool {
 	return Feed() == siteFeed && Source() == settings.UpdateSourceGitHub
 }
@@ -119,7 +86,7 @@ func githubLatest(ctx context.Context, lang, channel string) (*Release, error) {
 		u := base + url.PathEscape(name)
 		rel.Assets[name] = Asset{URL: u, GitHub: u, API: files[name].api, Size: files[name].size}
 	}
-	if err := rel.verify(); err != nil {
+	if err := rel.verifyWith(personalSigningKey, false); err != nil {
 		return nil, err
 	}
 	return rel, nil
@@ -136,9 +103,16 @@ type ghFile struct {
 // release: that would hand a week's releases to someone who chose one.
 func githubPick(ctx context.Context, channel string) (string, error) {
 	name := url.PathEscape(channel) + ".json"
-	b, err := githubSmall(ctx,
-		smallTry{u: fmt.Sprintf("%s/repos/%s/contents/%s?ref=%s", githubAPI, channelsRepo, name, url.QueryEscape(channelsRef)), accept: "application/vnd.github.raw"},
-		smallTry{u: mirrored(mirrorOf(ctx), fmt.Sprintf("%s/%s/raw/%s/%s", githubWeb, channelsRepo, channelsRef, name))})
+	raw := fmt.Sprintf("%s/%s/releases/latest/download/%s", githubWeb, releaseRepo, name)
+	b, err := githubSmall(ctx, smallTry{u: mirrored(mirrorOf(ctx), raw)})
+	if err != nil && ctx.Err() == nil {
+		tag, _, _, files, tagErr := githubTag(ctx, "")
+		if tagErr == nil {
+			b, err = githubFile(ctx, fmt.Sprintf("%s/%s/releases/download/%s/%s", githubWeb, releaseRepo, tag, name), files[name].api)
+		} else {
+			err = errors.Join(err, tagErr)
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("the %s channel's release on GitHub: %w", channel, err)
 	}

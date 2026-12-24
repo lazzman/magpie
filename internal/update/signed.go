@@ -56,13 +56,17 @@ func signedRequired(version string) bool {
 // doesn't name. A release that must be signed and isn't, whose signature
 // fails, or whose feed hash differs from the signed one is an error.
 func (rel *Release) verify() error {
+	return rel.verifyWith(signingKey, true)
+}
+
+func (rel *Release) verifyWith(key string, requireAttest bool) error {
 	if rel.Signed == nil {
 		if signedRequired(rel.Version) {
 			return fmt.Errorf("release %s is not signed; not installed", rel.Version)
 		}
 		return nil
 	}
-	pub, err := base64.StdEncoding.DecodeString(signingKey)
+	pub, err := base64.StdEncoding.DecodeString(key)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
 		return errors.New("update signing key is not valid")
 	}
@@ -95,7 +99,7 @@ func (rel *Release) verify() error {
 			return fmt.Errorf("release %s: the feed's checksum for %s is not the signed one; not installed", rel.Version, name)
 		}
 		a.SHA256 = want
-		a.attest = !Newer(firstAttested, rel.Version)
+		a.attest = requireAttest && !Newer(firstAttested, rel.Version)
 		rel.Assets[name] = a
 	}
 	return nil

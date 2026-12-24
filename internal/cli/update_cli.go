@@ -81,7 +81,7 @@ func updateAutoCmd(args []string) error {
 }
 
 // updateMirrorCmd is `magpie update mirror [<prefix>|off]`: the GitHub
-// download mirror an update goes through when usemagpie.ai's file fails, the app's own among them
+// download mirror the personal Release's files go through, the app's own among them
 // (settings.UpdateMirror). With nothing, it says which.
 func updateMirrorCmd(args []string) error {
 	s := settings.Load()
@@ -103,9 +103,16 @@ func updateMirrorCmd(args []string) error {
 		}
 	}
 	// Settings' update source decides where the mirror is used at all
-	switch s.UpdateSource {
+	switch update.Source() {
 	case settings.UpdateSourceSite:
 		fmt.Println("updates are read and downloaded from usemagpie.ai alone (update source: usemagpie.ai only), so no mirror is used")
+		return nil
+	case "":
+		if s.UpdateMirror == "" {
+			fmt.Println("updates are read from the custom update feed (MAGPIE_UPDATE_FEED), with files at the addresses it gives")
+		} else {
+			fmt.Println("updates are read from the custom update feed (MAGPIE_UPDATE_FEED), with GitHub files through", bold.Render(s.UpdateMirror))
+		}
 		return nil
 	case settings.UpdateSourceGitHub:
 		if s.UpdateMirror == "" {
@@ -115,11 +122,6 @@ func updateMirrorCmd(args []string) error {
 		fmt.Println("updates are read and downloaded from GitHub alone (update source: GitHub only), through", bold.Render(s.UpdateMirror), muted.Render("· each file is checked against the release's signed checksums · magpie update mirror off goes direct"))
 		return nil
 	}
-	if s.UpdateMirror == "" {
-		fmt.Println("updates are downloaded from usemagpie.ai, and from GitHub when that fails", muted.Render("· magpie update mirror <prefix> has GitHub's come through a mirror; the checksum is still usemagpie.ai's"))
-		return nil
-	}
-	fmt.Println("updates are downloaded from usemagpie.ai, and through", bold.Render(s.UpdateMirror), "when that fails", muted.Render("· each is checked against usemagpie.ai's checksum · magpie update mirror off goes back to GitHub"))
 	return nil
 }
 
@@ -262,7 +264,7 @@ func updateCmd(args []string) error {
 		return nil
 	}
 	if !update.Released(version) {
-		return fmt.Errorf("this magpie was built from source; update it the way you built it, or get the release from %s", update.Site)
+		return fmt.Errorf("this magpie was built from source; update it the way you built it, or get the release from %s", rel.URL)
 	}
 	// a package manager's copy (Homebrew's, pacman's magpie-bin from the
 	// AUR, a .deb's, an app or a binary in Nix's store): replaced under
@@ -275,7 +277,7 @@ func updateCmd(args []string) error {
 	}
 	if app := update.Bundle(); app != "" {
 		if update.Stuck(app) != "" {
-			return fmt.Errorf("%s can't be replaced where it is; move magpie to Applications, or download the new version from %s", tilde(app), update.Site)
+			return fmt.Errorf("%s can't be replaced where it is; move magpie to Applications, or download the new version from %s", tilde(app), rel.URL)
 		}
 		fmt.Println(muted.Render("  downloading " + update.AppAsset() + via(ctx) + " …"))
 		pctx, ended := withDownloadProgress(ctx)

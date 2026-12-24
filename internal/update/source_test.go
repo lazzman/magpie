@@ -59,22 +59,26 @@ func liveFeed(t *testing.T, w *fallbackWorld, version string) (feed, file *atomi
 // GitHub only: the feed isn't asked, the release comes from GitHub and the
 // file is downloaded from GitHub, though the site answers.
 func TestSourceGitHubNeverAsksTheSite(t *testing.T) {
-	w := newFallbackWorld(t, "0.1.4000")
-	feed, file := liveFeed(t, w, "0.1.4000")
-	sourceFor(t, settings.UpdateSourceGitHub)
-	rel, err := Latest(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if feed.Load() != 0 || w.apiHits.Load() == 0 {
-		t.Fatalf("feed asked %d, GitHub API %d", feed.Load(), w.apiHits.Load())
-	}
-	staged, err := stageBinaryFor(context.Background(), rel.Assets[w.asset], filepath.Join(t.TempDir(), "magpie"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(staged); string(b) != string(w.body) || file.Load() != 0 || w.dlHits.Load() != 1 {
-		t.Fatalf("file from the site %d, from GitHub %d", file.Load(), w.dlHits.Load())
+	for _, src := range []string{"", settings.UpdateSourceGitHub} {
+		t.Run("source "+src, func(t *testing.T) {
+			w := newFallbackWorld(t, "0.1.4000")
+			feed, file := liveFeed(t, w, "0.1.4000")
+			sourceFor(t, src)
+			rel, err := Latest(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if feed.Load() != 0 || w.apiHits.Load() == 0 {
+				t.Fatalf("feed asked %d, GitHub API %d", feed.Load(), w.apiHits.Load())
+			}
+			staged, err := stageBinaryFor(context.Background(), rel.Assets[w.asset], filepath.Join(t.TempDir(), "magpie"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b, _ := os.ReadFile(staged); string(b) != string(w.body) || file.Load() != 0 || w.dlHits.Load() != 1 {
+				t.Fatalf("file from the site %d, from GitHub %d", file.Load(), w.dlHits.Load())
+			}
+		})
 	}
 }
 
@@ -83,7 +87,8 @@ func TestSourceGitHubNeverAsksTheSite(t *testing.T) {
 func TestSourceGitHubDownloadsAFeedFileFromGitHub(t *testing.T) {
 	w := newFallbackWorld(t, "0.1.4000")
 	_, file := liveFeed(t, w, "0.1.4000")
-	rel, err := Latest(context.Background()) // automatic: the site's feed
+	sourceFor(t, settings.UpdateSourceSite)
+	rel, err := Latest(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,9 +101,9 @@ func TestSourceGitHubDownloadsAFeedFileFromGitHub(t *testing.T) {
 	}
 }
 
-// Automatic (the default) and the site only both use the site while it answers.
-func TestSourceSiteAndAutomaticUseTheSite(t *testing.T) {
-	for _, src := range []string{"", settings.UpdateSourceSite} {
+// Only the explicit site choice uses the site while it answers.
+func TestSourceSiteUsesTheSite(t *testing.T) {
+	for _, src := range []string{settings.UpdateSourceSite} {
 		t.Run("source "+src, func(t *testing.T) {
 			w := newFallbackWorld(t, "0.1.4000")
 			feed, file := liveFeed(t, w, "0.1.4000")
@@ -188,6 +193,23 @@ func TestSourceGitHubKeepsACustomFeed(t *testing.T) {
 	sourceFor(t, settings.UpdateSourceGitHub)
 	if _, err := Latest(context.Background()); err != nil || feed.Load() != 1 || w.apiHits.Load() != 0 {
 		t.Fatalf("err %v, feed %d, GitHub API %d", err, feed.Load(), w.apiHits.Load())
+	}
+}
+
+func TestSourceAutomaticKeepsCustomFeedFiles(test *testing.T) {
+	world := newFallbackWorld(test, "0.1.4000")
+	feed, file := liveFeed(test, world, "0.1.4000")
+	test.Setenv("MAGPIE_UPDATE_FEED", siteFeed+"?mine")
+	sourceFor(test, "")
+	release, err := Latest(context.Background())
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := stageBinaryFor(context.Background(), release.Assets[world.asset], filepath.Join(test.TempDir(), "magpie")); err != nil {
+		test.Fatal(err)
+	}
+	if feed.Load() != 1 || file.Load() != 1 || world.apiHits.Load() != 0 || world.dlHits.Load() != 0 {
+		test.Fatalf("custom feed %d, custom file %d, GitHub API %d, GitHub file %d", feed.Load(), file.Load(), world.apiHits.Load(), world.dlHits.Load())
 	}
 }
 

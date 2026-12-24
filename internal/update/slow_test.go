@@ -26,6 +26,7 @@ func (b pacedBody) Read(p []byte) (int, error) {
 }
 
 func TestDownloadSlowSite(t *testing.T) {
+	t.Setenv("MAGPIE_UPDATE_FEED", "http://custom.invalid/api/latest")
 	for _, tc := range []struct {
 		name                    string
 		delay                   time.Duration

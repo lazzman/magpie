@@ -29,6 +29,7 @@ type fakeGitHub struct {
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	t.Helper()
+	t.Setenv("MAGPIE_UPDATE_FEED", "http://custom.invalid/api/latest")
 	g := &fakeGitHub{body: []byte(strings.Repeat("magpie release ", 8192))}
 	g.served = g.body
 	s := sha256.Sum256(g.body)

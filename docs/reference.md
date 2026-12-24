@@ -4536,57 +4536,82 @@ magpie update --mirror https://mirror.example/
 No mirror is used unless you give one, and the SHA-256 every download is
 checked against still comes from usemagpie.ai, never from the mirror.
 
-On a network that lets github.com through and not usemagpie.ai (a company
-allow list), the app and `magpie update` need no setting: when the feed
-fails, the newest release is read from `yetone/magpie-releases` itself
-(`api.github.com/repos/yetone/magpie-releases/releases/latest`, or the
-release page's redirect when the API is rate-limited), with its
-`SHA256SUMS` and `SHA256SUMS.sig` from github.com. They go through the same
-check as the feed's: the ed25519 signature against the key built into the
-binary, the version in the signed message, each file's hash from the signed
-list. A release read this way must be signed whatever its version. On
-the Stable and Daily channels it is the channel's pick as GitHub keeps
-it: `stable.json` and `daily.json` (`{"version": "0.1.N", "urgent":
-false}`) on `yetone/magpie`'s `channels` branch, which
-`.github/workflows/channels.yml` copies from the feed each hour and when
-a release is out; read through the API, then through github.com (and a
-`--mirror`). A pick that can't be read is an error, never the newest
-release. A `MAGPIE_UPDATE_FEED` of your own doesn't fall back.
+In this personal fork, the app and `magpie update` use
+[`lazzman/magpie-releases`](https://github.com/lazzman/magpie-releases/releases)
+by default. The newest mirrored release comes from
+`api.github.com/repos/lazzman/magpie-releases/releases/latest`, or the
+personal release page's redirect when the API is rate-limited. Its original
+`SHA256SUMS` and `SHA256SUMS.sig` are verified against the unchanged embedded
+Ed25519 key, the version in the signed message and each file's hash. A
+GitHub release must be signed whatever its version. Stable and Daily read
+`stable.json` and `daily.json` (`{"version": "0.1.N", "urgent": false}`)
+from the latest personal Release's assets, then fetch that selected tag's
+mirrored release. An unreadable pick or missing selected release is an
+error, never a reason to install the newest binary instead. A
+`MAGPIE_UPDATE_FEED` of your own is still respected and never falls back.
+
+`node scripts/mirror-personal-release.mjs --channels` downloads the newest
+official release and the current Stable/Daily picks, verifies every asset's
+signed checksum and original Sigstore build proof, and keeps them under
+`../release-mirror`. Add `--publish` to upload to the verified, writable
+`lazzman/magpie-releases` fork. Each Release is created as a draft, checked
+again after upload and published only when whole; an existing asset with
+different bytes is refused, not overwritten. The original bundles are
+added as `attestations.jsonl`, and the newest mirror carries the channel
+picks. This command has no timer; the Git upstream-sync task does not
+mirror Releases or build application binaries.
+`--tag=v0.1.N` pins an already verified version when resuming a stopped run,
+instead of chasing a newer official release. Drafts and existing uploads
+are reused, only missing assets are uploaded, and an older mirror does not
+replace a newer published one as Latest.
+
+These are byte-for-byte official binaries, not personal builds. Installing
+one also installs its original updater and gateway: the personal update
+source and local visible-text-timeout changes do not survive that update.
+Keeping those changes across upgrades requires a later personal build and
+release pipeline with its own verified signing and build identity. This
+mirror step neither replaces the currently running app nor changes that
+trust policy to accept unsigned custom builds.
 
 Settings → About → *Update source* (`"updateSource"` in settings.json,
 `magpie settings set updateSource github`, this computer's own) chooses where an
-update comes from. Automatic (empty, the default) is what is described here:
-usemagpie.ai, then GitHub. `site` (usemagpie.ai only) never goes to GitHub,
+update comes from. Automatic (empty, the default) uses the personal GitHub
+Release mirror. `site` (usemagpie.ai only) is an explicit compatibility
+choice and never goes to GitHub,
 for the release or for a file. `github` (GitHub only) reads the release from
-`yetone/magpie-releases` without asking the feed, and downloads files from
+`lazzman/magpie-releases` without asking the feed, and downloads files from
 github.com (through a `--mirror` when one is given, then GitHub's API route);
 usemagpie.ai is not asked, on any channel (Stable's and Daily's pick come
 from GitHub's copy, above), and neither are the release notes: What's new
-reads them from GitHub's release list (at most six pages of a hundred);
-on Automatic it goes there when the site's notes fail (#8225). A
+reads them from the personal GitHub release list (at most six pages of a
+hundred), on Automatic too. A
 `MAGPIE_UPDATE_FEED` of your own is never overridden. Every source
 is held to the same signature and hashes (`Release.verify`).
 
-Release files are downloaded from usemagpie.ai's copy on Cloudflare R2
-(`usemagpie.ai/files/<tag>/<file>`). Every five minutes the site copies the
-newest release and the Stable one from GitHub into R2, which takes a file
-only with the SHA-256 the release's `SHA256SUMS` gives; the feed names R2
-only for a file it holds, and gives each file's github.com address beside it
-(`github`). When the site's copy fails, the app, `magpie update` and the
-installer go on to github.com's address, through your mirror when one is
-set (a mirror is only ever put before a github.com address). A file R2
-doesn't hold (an older release) is redirected to github.com.
+The app and `magpie update` download from
+`github.com/lazzman/magpie-releases/releases/download/<tag>/<file>`; a
+cached official GitHub address is redirected to the personal repository
+before attestation and download, and its old API asset ID is discarded.
+There is no automatic fallback to the official site or official Release
+repository. The optional download mirror still works as before.
 
-When github.com's download address fails (it answered 504 for every release
-file for hours on 2026-11-08) and no mirror is set, the app, `magpie update`
-and the installer download the same file through GitHub's API
-(`api.github.com/repos/yetone/magpie-releases/releases/assets/<id>`, asked
-with `Accept: application/octet-stream`). The file is checked as before: the
-feed's SHA-256, and on the Mac the installed app's signing team. A mirror you
-set keeps precedence, and no API route is tried through it. While the
-download address fails, usemagpie.ai's feed points each file at
-`usemagpie.ai/dl/<tag>/<file>`, which redirects to the API's address, so an
-older magpie can update too.
+Only with the explicit `site` choice are files downloaded from
+usemagpie.ai's copy on Cloudflare R2 (`usemagpie.ai/files/<tag>/<file>`). The
+site copies the newest release and the Stable one from GitHub every five
+minutes, checks each file against the release's SHA-256 and publishes only
+files it holds. The site-only app does not fall back to GitHub. The
+unchanged website installer can still do so, and an older file not kept
+on R2 may be redirected by the site to GitHub. The personal source does
+not change the website installer, package managers or container images.
+
+When github.com's download address fails and no mirror is set, the app and
+`magpie update` download the same file through the personal GitHub API
+(`api.github.com/repos/lazzman/magpie-releases/releases/assets/<id>`, asked
+with `Accept: application/octet-stream`). The file is checked against the
+signed SHA-256, and on the Mac the installed app's signing team. A mirror
+you set keeps precedence, and no API route is tried through it. The official
+site's `usemagpie.ai/dl/<tag>/<file>` route remains for its own installer and
+older official clients; it is not a fallback for the personal source.
 
 Mac releases are signed and notarised; the Windows and Linux builds are not
 signed yet (Windows SmartScreen may ask before the first run).
@@ -4608,8 +4633,8 @@ downloads a new version in the background and installs it when you restart
 a terminal. A restart goes into the version already downloaded, even with
 a newer one out, so a slow network doesn't download again before every
 restart. A newer one is downloaded first when it is marked urgent, or when
-the one downloaded was the newest three days ago or more. Every release is on
-[yetone/magpie-releases](https://github.com/yetone/magpie-releases/releases).
+the one downloaded was the newest three days ago or more. Available mirrors
+are on [lazzman/magpie-releases](https://github.com/lazzman/magpie-releases/releases).
 
 A magpie that uses another magpie (a Remote magpie provider, switched on)
 asks it for the file first, at `GET /v1/magpie/update/<sha256>` with its
@@ -4671,17 +4696,24 @@ From v0.1.3891 the release workflow also attests every file with
 `actions/attest-build-provenance` (a SLSA provenance statement signed through
 Sigstore with the run's GitHub identity). Before downloading a file of such a
 release, the updater (`internal/update/attest.go`, sigstore-go) fetches the
-bundles for the file's signed SHA-256 (from the site's copy first when the file
-comes from the site, below, else from
-`api.github.com/repos/yetone/magpie-releases/attestations/sha256:<digest>`) and
+personal Release's `attestations.jsonl` and
 checks them offline against the Sigstore trusted root embedded in the binary
 (`attest_root.json`, public-good instance): certificate chain, certificate
 timestamp, Rekor entry, issuer `token.actions.githubusercontent.com`, subject
 `release.yml` of `yetone/magpie-releases` on `main` or a `v*` tag, source
 repository `yetone/magpie-releases`, and the digest among the statement's
 subjects. This is in addition to the ed25519 check, never instead of it. A
-bundle that fails, or GitHub saying it has none (404, empty list), refuses the
-file. Anything that leaves it unknown (GitHub unreachable, rate limited, 5xx,
+bundle that fails refuses the file. For a personal Release, missing, empty,
+malformed, oversized or unreachable bundles also stop installation before
+the binary is downloaded. Its personal asset API can supply the same bundle
+file when the web address is busy, but the official attestation API is never
+used as a fallback. The identity remains the original official builder, not
+the mirror's; copying a bundle cannot make a different digest pass.
+
+The legacy site/non-mirror path can still ask
+`api.github.com/repos/yetone/magpie-releases/attestations/sha256:<digest>`.
+There a missing or invalid attestation refuses the file. Anything that
+leaves that legacy check unknown (GitHub unreachable, rate limited, 5xx,
 not JSON, *Update source* set to the site alone and the site has none) does not stop the update,
 since the signature has held; the log says the file went unattested. A
 `MAGPIE_UPDATE_FEED` of your own skips it. The embedded root must be renewed
