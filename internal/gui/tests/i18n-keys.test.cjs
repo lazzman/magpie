@@ -105,7 +105,7 @@ test("a plugin's words are its own", () => {
       if (e.isDirectory()) {
         // third_party and assets/vendor are vendored code, which says
         // nothing to the window (Mermaid's YAML errors, b57882d10)
-        if (!["node_modules", ".git", "site", "tests", "testdata", "docs", "third_party", "vendor"].includes(e.name)) walk(p);
+        if (!["node_modules", ".git", ".leandeps", "site", "tests", "testdata", "docs", "third_party", "vendor"].includes(e.name)) walk(p);
       } else if (/\.(go|js|html|css)$/.test(e.name) && e.name !== "i18n.js" && !e.name.endsWith("_test.go")) {
         // a Go test says nothing to the window: claude_image_budget_test.go's
         // "turn i, with an image" turned this red for a day (#6877)
