@@ -1,0 +1,191 @@
+name: Personal Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (e.g. 0.2.1; leave empty to auto-increment)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: personal-release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'lazzman/magpie'
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      RELEASE_REPO: lazzman/magpie-releases
+    steps:
+      - name: Verify release token secret
+        env:
+          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$RELEASES_REPO_TOKEN" ]]; then
+            echo "Missing RELEASES_REPO_TOKEN secret (Fine-grained PAT with Contents: Read and write on lazzman/magpie-releases)" >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve version and previous metadata
+        id: ver
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          existing_releases=$(gh api --paginate "repos/${RELEASE_REPO}/releases?per_page=100" --jq '.[].tag_name' || true)
+          max_patch=0
+          while IFS= read -r tag; do
+            if [[ "$tag" =~ ^v0\.2\.([0-9]+)$ ]]; then
+              patch="${BASH_REMATCH[1]}"
+              if (( patch > max_patch )); then
+                max_patch="$patch"
+              fi
+            fi
+          done < <(printf '%s\n' "$existing_releases")
+
+          prev_tag=""
+          if (( max_patch > 0 )); then
+            prev_tag="v0.2.${max_patch}"
+          fi
+
+          if [[ -n "$INPUT_VERSION" ]]; then
+            version="${INPUT_VERSION#v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid version override: $INPUT_VERSION" >&2
+              exit 1
+            fi
+          else
+            version="0.2.$((max_patch + 1))"
+          fi
+
+          tag="v${version}"
+          if gh release view "$tag" -R "$RELEASE_REPO" >/dev/null 2>&1; then
+            echo "Release $tag already exists in $RELEASE_REPO" >&2
+            exit 1
+          fi
+
+          mkdir -p dist
+          if [[ -n "$prev_tag" ]]; then
+            gh release download "$prev_tag" -R "$RELEASE_REPO" -p personal-meta.json -O dist/prev-meta.json || true
+          fi
+
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "prev_tag=${prev_tag}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version=${version} tag=${tag} prev_tag=${prev_tag:-none} target=${RELEASE_REPO}"
+
+      - name: Build macOS app and CLI
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          make app VERSION="${VERSION}"
+          ./magpie.app/Contents/MacOS/magpie version
+          codesign --force --deep --sign - --entitlements build/darwin/magpie.entitlements magpie.app
+          codesign --verify --deep --strict magpie.app
+
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent magpie.app dist/magpie-darwin-arm64.zip
+
+          P=$(sh build/darwin/overlay-go.sh .overlay)
+          export PATH="${P}${PATH}"
+          [ -z "$P" ] || unset GOROOT
+          F=$(sh build/darwin/footprint-overlay.sh .overlay)
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build $F \
+            -tags "nogui packedassets packedhelper grpcnotrace" \
+            -trimpath \
+            -ldflags="-s -w -X main.version=${VERSION}" \
+            -o dist/magpie-cli-darwin-arm64 .
+
+      - name: Sign checksums and channel picks
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          PERSONAL_UPDATE_SIGNING_KEY: ${{ secrets.PERSONAL_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          (cd dist && shasum -a 256 magpie-darwin-arm64.zip magpie-cli-darwin-arm64 > SHA256SUMS)
+          node scripts/personal-release-sign.mjs "${VERSION}" dist/SHA256SUMS dist/SHA256SUMS.sig
+          printf '{"version":"%s"}\n' "${VERSION}" > dist/daily.json
+          cp dist/daily.json dist/stable.json
+
+      - name: Attest release artifacts
+        id: attest
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/magpie-darwin-arm64.zip
+            dist/magpie-cli-darwin-arm64
+            dist/SHA256SUMS
+
+      - name: Export attestations bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$BUNDLE_PATH" && -s "$BUNDLE_PATH" ]]; then
+            jq -c . "$BUNDLE_PATH" > dist/attestations.jsonl
+          else
+            zip_sha=$(shasum -a 256 dist/magpie-darwin-arm64.zip | awk '{print $1}')
+            gh api "repos/${GITHUB_REPOSITORY}/attestations/sha256:${zip_sha}" --jq '.attestations[].bundle | tojson' > dist/attestations.jsonl
+          fi
+          test -s dist/attestations.jsonl
+          wc -l dist/attestations.jsonl
+
+      - name: Generate bilingual release notes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/personal-release-notes.mjs \
+            --version "${VERSION}" \
+            --prev-meta dist/prev-meta.json \
+            --out-notes dist/notes.md \
+            --out-meta dist/personal-meta.json
+          cat dist/notes.md
+
+      - name: Publish GitHub Release to personal releases repo
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" \
+            -R "$RELEASE_REPO" \
+            --draft \
+            --title "magpie ${TAG}" \
+            --notes-file dist/notes.md \
+            dist/magpie-darwin-arm64.zip \
+            dist/magpie-cli-darwin-arm64 \
+            dist/SHA256SUMS \
+            dist/SHA256SUMS.sig \
+            dist/attestations.jsonl \
+            dist/daily.json \
+            dist/stable.json \
+            dist/personal-meta.json
+          gh release edit "$TAG" -R "$RELEASE_REPO" --draft=false --latest

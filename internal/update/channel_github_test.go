@@ -107,16 +107,15 @@ func TestGitHubOnlyWithoutAPickIsAnError(t *testing.T) {
 			} else if !strings.Contains(err.Error(), "daily channel") {
 				t.Fatalf("error %v doesn't say what failed", err)
 			}
-			if feed.Load() != 0 || w.latestHits.Load() != 0 || w.dlHits.Load() != 0 {
+			if feed.Load() != 0 || w.dlHits.Load() != 0 {
 				t.Fatalf("feed %d, newest %d, files %d", feed.Load(), w.latestHits.Load(), w.dlHits.Load())
 			}
 		})
 	}
 }
 
-// Automatic on Stable or Daily: the site's feed first; when it can't be
-// reached, the pick GitHub keeps, not the newest release.
-func TestChannelFallsBackToGitHubsPick(t *testing.T) {
+// Automatic on Stable or Daily uses the mirrored pick, not the newest release.
+func TestChannelUsesTheMirroredPick(t *testing.T) {
 	for _, ch := range []string{settings.UpdateStable, settings.UpdateDaily} {
 		t.Run(ch, func(t *testing.T) {
 			w := pickWorld(t) // the site's feed refuses connections
@@ -125,18 +124,18 @@ func TestChannelFallsBackToGitHubsPick(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rel.Version != "0.1.4000" || w.latestHits.Load() != 0 || w.pickAPIHits.Load() == 0 {
-				t.Fatalf("release %s, newest asked %d, pick asked %d", rel.Version, w.latestHits.Load(), w.pickAPIHits.Load())
+			if rel.Version != "0.1.4000" || w.latestHits.Load() != 0 || w.pickRawHits.Load() == 0 {
+				t.Fatalf("release %s, newest asked %d, pick asked %d", rel.Version, w.latestHits.Load(), w.pickRawHits.Load())
 			}
 		})
 	}
 }
 
-// Automatic on a channel with the site up: the feed's answer, and GitHub
-// isn't asked.
-func TestChannelUsesTheSiteWhileItAnswers(t *testing.T) {
+// The explicit site choice on a channel uses the feed while it answers.
+func TestChannelSiteChoiceUsesTheSiteWhileItAnswers(t *testing.T) {
 	w := pickWorld(t)
 	feed, _ := liveFeed(t, w, "0.1.4000")
+	sourceFor(t, settings.UpdateSourceSite)
 	stableFor(t, settings.UpdateDaily)
 	rel, err := Latest(context.Background())
 	if err != nil || rel.Version != "0.1.4000" || feed.Load() != 1 {
@@ -212,10 +211,9 @@ func TestGitHubOnlyReadsNotesFromGitHub(t *testing.T) {
 	}
 }
 
-// Automatic (#8225): the site's notes failing goes on to GitHub's release
-// list; while the site answers, or with a notes feed of one's own, GitHub
-// isn't asked.
-func TestAutomaticNotesFallBackToGitHub(t *testing.T) {
+// Automatic reads the personal Release list even when the site answers;
+// a notes feed of one's own still takes precedence.
+func TestAutomaticNotesUseThePersonalRelease(t *testing.T) {
 	w := pickWorld(t)
 	w.notes = [][]ghRelease{{
 		{Tag: "v0.1.4003", Body: "en 4003"},
@@ -239,23 +237,24 @@ func TestAutomaticNotesFallBackToGitHub(t *testing.T) {
 		t.Fatalf("site down: err %v, notes %+v, GitHub asked %d", err, notes, w.listHits.Load())
 	}
 
-	// both down: an error that says both
+	// a refused personal Release list remains an error
 	w.limited = true
-	if _, err := NotesBetween(context.Background(), "0.1.4001", "0.1.4003", "en"); err == nil || !strings.Contains(err.Error(), "503") || !strings.Contains(err.Error(), "GitHub") {
-		t.Fatalf("both down: %v", err)
+	if _, err := NotesBetween(context.Background(), "0.1.4001", "0.1.4003", "en"); err == nil || !strings.Contains(err.Error(), "GitHub") {
+		t.Fatalf("personal Release down: %v", err)
 	}
 	w.limited = false
 
-	// the site up: its notes, GitHub not asked
+	// the site up: still the personal Release list
 	status.Store(200)
 	w.listHits.Store(0)
 	notes, err = NotesBetween(context.Background(), "0.1.4001", "0.1.4003", "en")
-	if err != nil || len(notes) != 1 || notes[0].Notes != "site 4003" || w.listHits.Load() != 0 {
+	if err != nil || len(notes) != 2 || notes[0].Notes != "en 4003" || w.listHits.Load() == 0 {
 		t.Fatalf("site up: err %v, notes %+v, GitHub asked %d", err, notes, w.listHits.Load())
 	}
 
 	// a notes feed of one's own doesn't fall back
 	t.Setenv("MAGPIE_NOTES_FEED", site.URL+"/own")
+	w.listHits.Store(0)
 	status.Store(503)
 	if _, err := NotesBetween(context.Background(), "0.1.4001", "0.1.4003", "en"); err == nil || w.listHits.Load() != 0 {
 		t.Fatalf("own feed: err %v, GitHub asked %d", err, w.listHits.Load())

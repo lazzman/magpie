@@ -122,7 +122,7 @@ const mostOlder = 5
 // latestAt is channel's release ("" every version) this computer can run,
 // from feed or GitHub (newestAt).
 func latestAt(ctx context.Context, feed, lang, channel string) (*Release, error) {
-	rel, err := newestAt(ctx,
+	rel, err := newestAt(ctx, feed,
 		func(ctx context.Context) (*Release, error) { return latestFrom(ctx, feed, lang) },
 		func(ctx context.Context) (*Release, error) { return githubLatest(ctx, lang, channel) })
 	if err != nil {
@@ -142,9 +142,10 @@ func latestAt(ctx context.Context, feed, lang, channel string) (*Release, error)
 		if n > mostOlder {
 			return nil, held
 		}
-		rel, err = newestAt(ctx,
+		older := withQuery(feed, "older", strconv.Itoa(n))
+		rel, err = newestAt(ctx, older,
 			func(ctx context.Context) (*Release, error) {
-				old, err := latestFrom(ctx, withQuery(feed, "older", strconv.Itoa(n)), lang)
+				old, err := latestFrom(ctx, older, lang)
 				if err == nil && old.Version != last {
 					return nil, fmt.Errorf("update feed: asked for %s, answered %s", last, old.Version)
 				}

@@ -1,7 +1,7 @@
 // Settings › About's Update source (RootSir and Sakugar_ on X): where an
 // update is read and downloaded from, one menu button as the language's is.
 // app.js imports this when the page is drawn, so it weighs nothing on the
-// core. "" is automatic; site never goes to GitHub, github never to
+// core. "" uses the personal GitHub Releases; site never goes to GitHub, github never to
 // usemagpie.ai.
 window.updateSourcePick = function updateSourcePick(s, keep) {
   const names = { "": "Automatic", site: "usemagpie.ai only", github: "GitHub only" };
@@ -37,12 +37,10 @@ window.renderUpdateMirror = function (r, s) {
   val.replaceChildren();
   const sub = el("div", "sub");
   who.append(sub);
-  const m = s.updateMirror || "", from = s.updateSource;
+  const m = s.updateMirror || "", from = s.updateSource === "site" ? "site" : "github";
   // as Update source says: site never asks GitHub, so no mirror is used
   sub.textContent = mirrorErr || (from === "site" ? t("Update source is usemagpie.ai only: updates never come from GitHub, so no mirror is used")
-    : from === "github" ? (m ? t("Update source is GitHub only: updates come through this mirror, each checked against the release's signed checksums") : t("Update source is GitHub only: updates come from GitHub; a mirror can stand in for it where it is slow"))
-    : m ? t("Updates are downloaded from usemagpie.ai, and through this mirror when that fails, each checked against usemagpie.ai's checksum")
-    : t("Updates are downloaded from usemagpie.ai, and from GitHub when that fails; a mirror can stand in for GitHub where it is slow"));
+    : m ? t("Update source is GitHub only: updates come through this mirror, each checked against the release's signed checksums") : t("Update source is GitHub only: updates come from GitHub; a mirror can stand in for it where it is slow"));
   // the docs' Mirrors page says which mirror and how (WeltAn_X on X)
   const more = el("button", "sub-more", t("How mirrors work"));
   more.onclick = () => api("open", { url: "https://usemagpie.ai/docs/" + ({ zh: "zh/", "zh-TW": "zh/", ja: "ja/" }[locale] || "") + "mirrors#settings" }).catch(() => {});
@@ -60,7 +58,7 @@ window.renderUpdateMirror = function (r, s) {
   } else {
     const add = el("button", "text", t("Use a mirror…"));
     add.onclick = () => editMirror(r, s, "");
-    val.append(el("code", "", from === "github" ? "github.com" : "usemagpie.ai"), add);
+    val.append(el("code", "", from === "github" ? "github.com/lazzman/magpie-releases" : "usemagpie.ai"), add);
   }
 };
 

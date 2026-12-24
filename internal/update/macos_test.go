@@ -48,8 +48,9 @@ type macWorld struct {
 func newMacWorld(t *testing.T) *macWorld {
 	t.Helper()
 	pub, priv, _ := ed25519.GenerateKey(nil)
-	oldKey, oldWeb, oldAPI, oldFeed := signingKey, githubWeb, githubAPI, siteFeed
-	signingKey = base64.StdEncoding.EncodeToString(pub)
+	oldKey, oldPersonalKey, oldWeb, oldAPI, oldFeed := signingKey, personalSigningKey, githubWeb, githubAPI, siteFeed
+	pubText := base64.StdEncoding.EncodeToString(pub)
+	signingKey, personalSigningKey = pubText, pubText
 	w := &macWorld{rels: map[string]*Release{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/latest" {
@@ -93,7 +94,7 @@ func newMacWorld(t *testing.T) *macWorld {
 	w.feed = siteFeed
 	t.Cleanup(func() {
 		srv.Close()
-		signingKey, githubWeb, githubAPI, siteFeed = oldKey, oldWeb, oldAPI, oldFeed
+		signingKey, personalSigningKey, githubWeb, githubAPI, siteFeed = oldKey, oldPersonalKey, oldWeb, oldAPI, oldFeed
 	})
 	t.Setenv("MAGPIE_UPDATE_FEED", "")
 	stableFor(t, "")
@@ -132,14 +133,17 @@ func TestNoReleaseTheMacIsTooOldFor(t *testing.T) {
 		{"12.7.6", "# magpie.app needs macOS 13.0 or newer\n", "0.1.8200", false},
 		{"12.7.6", strings.ReplaceAll(needs13, "\n", "\r\n"), "0.1.8100", true},
 	} {
-		for _, from := range []string{"site", "github", "site down"} {
+		for _, from := range []string{"automatic", "github", "site", "automatic, site down"} {
 			t.Run(c.have+" "+from+" "+strings.TrimSpace(c.line), func(t *testing.T) {
 				w := newMacWorld(t)
 				w.add("0.1.8200", c.line)
 				w.add("0.1.8100", "")
-				w.newest, w.older, w.down = "0.1.8200", []string{"0.1.8100"}, from == "site down"
-				if from == "github" {
+				w.newest, w.older, w.down = "0.1.8200", []string{"0.1.8100"}, strings.HasSuffix(from, "site down")
+				switch from {
+				case "github":
 					withSource(t, settings.UpdateSourceGitHub)
+				case "site":
+					withSource(t, settings.UpdateSourceSite)
 				}
 				onMacOS(t, c.have)
 				rel, err := Latest(context.Background())
@@ -155,8 +159,14 @@ func TestNoReleaseTheMacIsTooOldFor(t *testing.T) {
 				if from == "site" && len(w.github) != 0 {
 					t.Fatalf("GitHub was asked: %v", w.github)
 				}
-				if from == "github" && len(w.asked) != 0 {
+				if from == "site" && len(w.asked) == 0 {
+					t.Fatal("the site was not asked")
+				}
+				if from != "site" && len(w.asked) != 0 {
 					t.Fatalf("the site was asked: %v", w.asked)
+				}
+				if from != "site" && len(w.github) == 0 {
+					t.Fatal("GitHub was not asked")
 				}
 			})
 		}
@@ -184,10 +194,9 @@ func TestStepsBackToTheMacsOwn(t *testing.T) {
 	}
 }
 
-// Whatever the site answers, the release it was asked past is not given:
-// a site that doesn't know the question sends the newest again, and then
-// GitHub is asked for the one the signature names; where nobody has it,
-// the check fails and says why.
+// Whatever GitHub answers, the release it was asked past is not given:
+// where the mirrored tag the signature names is missing, the check fails
+// and says why.
 func TestOldMacGetsAnErrorBeforeANewApp(t *testing.T) {
 	w := newMacWorld(t)
 	w.add("0.1.8200", needs13)
@@ -214,6 +223,28 @@ func TestOldMacGetsAnErrorBeforeANewApp(t *testing.T) {
 	}
 }
 
+// The explicit site choice has no GitHub fallback: a feed that doesn't know
+// the question sends the newest again, and the check fails, naming the
+// version the signature asked for.
+func TestSiteWrongOlderAnswerIsAnError(t *testing.T) {
+	w := newMacWorld(t)
+	w.add("0.1.8200", needs13)
+	w.add("0.1.8100", "")
+	w.newest = "0.1.8200" // older answers the newest
+	withSource(t, settings.UpdateSourceSite)
+	onMacOS(t, "12.7.6")
+	rel, err := Latest(context.Background())
+	if err == nil || rel != nil {
+		t.Fatalf("got %+v, %v", rel, err)
+	}
+	if !strings.Contains(err.Error(), "asked for 0.1.8100, answered 0.1.8200") {
+		t.Fatalf("the error doesn't say which version was wanted: %v", err)
+	}
+	if len(w.github) != 0 {
+		t.Fatalf("GitHub was asked: %v", w.github)
+	}
+}
+
 // The feed is asked as magpie, not as Go's client, which the site takes for
 // a magpie that doesn't know the line; and it is told nothing of the Mac's
 // version.
@@ -222,6 +253,7 @@ func TestFeedIsAskedAsMagpie(t *testing.T) {
 	w.add("0.1.8200", needs13)
 	w.add("0.1.8100", "")
 	w.newest, w.older = "0.1.8200", []string{"0.1.8100"}
+	withSource(t, settings.UpdateSourceSite)
 	stableFor(t, settings.UpdateStable)
 	onMacOS(t, "12.7.6")
 	if _, err := LatestIn(context.Background(), "zh"); err != nil {
@@ -232,6 +264,16 @@ func TestFeedIsAskedAsMagpie(t *testing.T) {
 	}
 	if got := strings.Join(w.agents, " "); got != "magpie magpie" {
 		t.Fatalf("asked as %s", got)
+	}
+	// Automatic reads the personal mirror: the feed is never asked.
+	w.asked, w.agents = nil, nil
+	withSource(t, "")
+	stableFor(t, "")
+	if _, err := LatestIn(context.Background(), "zh"); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.asked) != 0 {
+		t.Fatalf("automatic asked the feed: %v", w.asked)
 	}
 }
 

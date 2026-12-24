@@ -247,7 +247,7 @@ func TestAttestationSiteOnlyForTheSitesFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	withSource(t, "")
-	a := Asset{URL: githubWeb + "/" + releaseRepo + "/releases/download/" + siteTag + "/f", SHA256: attestedSums}
+	a := Asset{URL: "https://example.com/f", SHA256: attestedSums}
 	if err := attestation(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}

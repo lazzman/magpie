@@ -49,8 +49,13 @@ import (
 //     another repo, or another file, is refused);
 //   - a statement whose subject is the file's digest.
 //
+// The personal Release mirror serves the original bundles as
+// attestations.jsonl next to its binaries (attest_release.go). Missing or
+// unreadable proofs stop that path before downloading a binary, with no
+// fallback to the official API. The original builder identity still holds.
+//
 // What happens when it can't be had decides whether an outage of GitHub
-// stops updates, and the code standards say a failed read is "unknown", not
+// stops legacy site/non-mirror updates, and a failed read is "unknown", not
 // "fine":
 //   - A bundle that is there and fails (signature, identity, digest, or a
 //     chain that doesn't reach the trusted root) is a refusal: the file is
@@ -88,7 +93,7 @@ import (
 // (yetone/magpie-releases 9213fbd).
 const firstAttested = "0.1.3891"
 
-// attestRepo is where the attestations are stored and what they must name.
+// attestRepo is the original builder identity and the legacy attestation API.
 const attestRepo = "yetone/magpie-releases"
 
 //go:embed attest_root.json
@@ -105,8 +110,10 @@ var attestSite = Site
 // (site/files.js BUNDLES).
 const siteBundles = "attestations.jsonl"
 
+type attestIdentity struct{ SAN, Issuer, Repo string }
+
 // attestID is the identity a bundle must show; a var for tests.
-var attestID = struct{ SAN, Issuer, Repo string }{
+var attestID = attestIdentity{
 	SAN:    `^https://github\.com/` + regexp.QuoteMeta(attestRepo) + `/\.github/workflows/release\.yml@refs/(heads/main|tags/v[0-9A-Za-z.+-]+)$`,
 	Issuer: "https://token.actions.githubusercontent.com",
 	Repo:   "https://github.com/" + attestRepo,
@@ -157,6 +164,18 @@ func attestedBundles(ctx context.Context, a Asset) ([]json.RawMessage, error) {
 	if err != nil || len(sum) != 32 {
 		return nil, fmt.Errorf("%w: the checksum %q is not a SHA-256", errUnattested, a.SHA256)
 	}
+	personal := personalAsset(a)
+	prefix := githubWeb + "/" + releaseRepo + "/"
+	if Source() == settings.UpdateSourceSite && strings.HasPrefix(personal.URL, prefix) {
+		return nil, fmt.Errorf("%w: update source changed to site only; check for updates again before downloading", errUnattested)
+	}
+	if Source() != settings.UpdateSourceSite && (strings.HasPrefix(personal.URL, prefix) || strings.HasPrefix(personal.GitHub, prefix)) {
+		bundlesURL := releaseBundlesURL(personal)
+		if bundlesURL == "" {
+			return nil, fmt.Errorf("%w: the personal Release's asset address is not valid", errUnattested)
+		}
+		return releaseBundles(ctx, bundlesURL, sum)
+	}
 	// the site's copy of the release's bundles, when the file comes from it
 	var siteErr error
 	if u := siteBundlesURL(a); u != "" {
@@ -192,9 +211,13 @@ func attestedBundles(ctx context.Context, a Asset) ([]json.RawMessage, error) {
 
 // verifyAny is nil when one of raws attests sum, else the last failure.
 func verifyAny(raws []json.RawMessage, sum []byte) error {
+	return verifyAnyWith(raws, sum, attestID)
+}
+
+func verifyAnyWith(raws []json.RawMessage, sum []byte, want attestIdentity) error {
 	var last error
 	for _, raw := range raws {
-		if last = verifyBundle(raw, sum); last == nil {
+		if last = verifyBundleWith(raw, sum, want); last == nil {
 			return nil
 		}
 	}
@@ -204,7 +227,7 @@ func verifyAny(raws []json.RawMessage, sum []byte) error {
 // siteBundlesURL is the address of the bundles of a's release on the site,
 // "" when a isn't downloaded from there.
 func siteBundlesURL(a Asset) string {
-	if Source() == settings.UpdateSourceGitHub {
+	if settings.Shared().UpdateSource == settings.UpdateSourceGitHub {
 		return ""
 	}
 	rest, ok := strings.CutPrefix(a.URL, Site+"/files/")
@@ -293,6 +316,10 @@ func fetchAttestations(ctx context.Context, digest string) ([]json.RawMessage, e
 // verifyBundle checks one Sigstore bundle against the embedded trusted root
 // and the identity above, for an artifact of digest sum.
 func verifyBundle(raw []byte, sum []byte) error {
+	return verifyBundleWith(raw, sum, attestID)
+}
+
+func verifyBundleWith(raw []byte, sum []byte, want attestIdentity) error {
 	tr, err := root.NewTrustedRootFromJSON(attestRootJSON)
 	if err != nil {
 		return fmt.Errorf("the embedded Sigstore root: %w", err)
@@ -308,15 +335,15 @@ func verifyBundle(raw []byte, sum []byte) error {
 	if err != nil {
 		return err
 	}
-	san, err := verify.NewSANMatcher("", attestID.SAN)
+	san, err := verify.NewSANMatcher("", want.SAN)
 	if err != nil {
 		return err
 	}
-	iss, err := verify.NewIssuerMatcher(attestID.Issuer, "")
+	iss, err := verify.NewIssuerMatcher(want.Issuer, "")
 	if err != nil {
 		return err
 	}
-	id, err := verify.NewCertificateIdentity(san, iss, certificate.Extensions{SourceRepositoryURI: attestID.Repo})
+	id, err := verify.NewCertificateIdentity(san, iss, certificate.Extensions{SourceRepositoryURI: want.Repo})
 	if err != nil {
 		return err
 	}

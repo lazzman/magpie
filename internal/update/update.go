@@ -1,6 +1,6 @@
 // Package update keeps magpie current. Builds are published as GitHub
-// releases of yetone/magpie-releases; usemagpie.ai/api/latest describes the
-// newest one: its version, notes, and every file with its SHA-256.
+// releases in lazzman/magpie-releases, which supplies the newest version,
+// notes and files with signed SHA-256 checksums and build provenance.
 //
 // The macOS app replaces its own bundle: the new zip is downloaded, checked
 // against its hash, unpacked, and accepted only if it is signed by the same
@@ -152,9 +152,8 @@ func LatestEvery(ctx context.Context, lang string) (*Release, error) {
 
 // LatestStable is the Stable channel's release, whatever Settings'
 // channel: what a fresh install compares itself with, to stay on Stable
-// when it is Stable's version (the site's Stable download). The site picks
-// it; GitHub keeps a copy of the pick (fallback.go), which GitHub only
-// reads and a failed feed goes on to.
+// when it is Stable's version. The personal Release keeps the site's pick
+// (fallback.go), which automatic and GitHub only read.
 func LatestStable(ctx context.Context) (*Release, error) {
 	u, err := url.Parse(Feed())
 	if err != nil {
@@ -166,32 +165,15 @@ func LatestStable(ctx context.Context) (*Release, error) {
 	return latestAt(ctx, u.String(), "", settings.UpdateStable)
 }
 
-// newestAt is the release site (the feed) or github gives, as Settings'
-// update source says (fallback.go).
-func newestAt(ctx context.Context, site, github func(context.Context) (*Release, error)) (*Release, error) {
-	if githubOnly() {
+// newestAt is the release the site (the feed) or GitHub gives, as Settings'
+// update source says (fallback.go). Automatic reads the personal GitHub
+// mirror; only the default feed goes there, so a custom feed or the
+// explicit site choice stays with the feed.
+func newestAt(ctx context.Context, feed string, site, github func(context.Context) (*Release, error)) (*Release, error) {
+	if githubOnly() && (feed == siteFeed || strings.HasPrefix(feed, siteFeed+"?")) {
 		return github(ctx)
 	}
-	if !fallsBack(ctx) {
-		return site(ctx)
-	}
-	// the site may be unreachable where github.com is (a company's allow
-	// list): after a failed feed, GitHub's own release is read and held
-	// to the same signature (fallback.go)
-	fctx, cancel := context.WithTimeout(ctx, feedWait)
-	defer cancel()
-	rel, err := site(fctx)
-	if err == nil {
-		return rel, nil
-	}
-	if ctx.Err() != nil {
-		return nil, err
-	}
-	rel, gerr := github(ctx)
-	if gerr != nil {
-		return nil, fmt.Errorf("%w (and GitHub: %v)", err, gerr)
-	}
-	return rel, nil
+	return site(ctx)
 }
 
 func latestFrom(ctx context.Context, feed, lang string) (*Release, error) {
@@ -1455,6 +1437,7 @@ func download(ctx context.Context, a Asset, path string) error {
 	if p, ok := ctx.Value(pushedKey{}).(pushedFile); ok {
 		return takePushed(ctx, p, a, path)
 	}
+	a = personalAsset(a)
 	// the attestation of the signed checksum, before the bytes are fetched
 	if err := attestedFile(ctx, a, filepath.Base(path)); err != nil {
 		return err
