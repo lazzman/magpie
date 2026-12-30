@@ -277,6 +277,16 @@ code after an explicit label in text or in a named string field owned by a
 tool. The code must have the GB 32100 format and checksum. Masking, records
 and restoring use the `USCC` kind. See [the rule](../../internal/redact/uscc.go).
 
+Placeholder rendering has two independent form-preserving settings. Keep a
+key's form creates deterministic, same-form stand-ins for eligible keys;
+Keep other values' form also covers custom masked words and values found by
+privacy rule packs, alongside built-in personal data and secrets. It preserves
+safe separators and character classes. Both are included in the masking
+fingerprint and sent-text cache header and use the existing in-memory reverse
+map, so streaming and tool arguments restore as before. A value needs at
+least six characters to replace; shorter values or ones outside the safe
+character set remain type-tagged placeholders.
+
 ## Gateway extension points (P3): tool
 
 The tool point is the tools magpie answers itself for an agent, in place of

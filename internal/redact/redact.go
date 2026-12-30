@@ -116,6 +116,9 @@ type Options struct {
 	// Shape sends a key as a made-up key of its form, not a placeholder
 	// (shape.go)
 	Shape bool
+	// ShapeValues sends eligible non-key values, including custom words and
+	// rule-pack values, as made-up values of their form (shape.go).
+	ShapeValues bool
 
 	// Actions is what is done with a value of a kind (a Hit's Kind) other
 	// than masking it, where the user chose: Warn sends it as written,
@@ -1170,11 +1173,11 @@ func makeRoom() {
 	reindexShapes()
 }
 
-// put is how o sends a value: as its placeholder, or as a made-up key of
-// its form (Shape).
+// put is how o sends a value: as its placeholder or as a made-up value of
+// its form when either form-preserving setting applies.
 func (o Options) put() func(kind, v string) string {
-	if o.Shape {
-		return standIn(o.shaped)
+	if o.Shape || o.ShapeValues {
+		return standIn(o.shapedValue)
 	}
 	return standIn(placeholder)
 }
@@ -1529,13 +1532,9 @@ func PreviewEach(ts []string, o Options, seen func(i int, h Hit)) []string {
 // previewPut names a value as Preview does.
 func (o Options) previewPut() func(kind, v string) string {
 	put := tag
-	if o.Shape {
+	if o.Shape || o.ShapeValues {
 		put = func(kind, v string) string {
-			name, k := splitName(v)
-			if f, ok := o.shapeOf(kind, k); ok {
-				return name + f
-			}
-			return tag(kind, v)
+			return o.previewShape(kind, v)
 		}
 	}
 	tagOrShape := put

@@ -24,12 +24,13 @@ import (
 // them made up (not its prefix or separators), and only letters, digits,
 // '-', '_' and '.': a made-up key like that is in no other text by chance,
 // and it needs no escaping in JSON. Anything else goes as a placeholder
-// still. 16 left a short key such as sk_abcdefg a placeholder, which read
-// as the setting not working.
+// still. Values need six changed characters too, so sk_abc keeps its
+// placeholder; six-character passwords can keep their form.
 
 const (
-	minShape  = 8
-	minRandom = 6
+	minShape         = 6
+	minRandom        = 6
+	shapeValuePrefix = "VALUE_SHAPE:"
 )
 
 var (
@@ -102,13 +103,38 @@ func shapeOf(kind, v string) (string, bool) {
 		// kind (a hex key, a password with its digits) keeps its form.
 		return "", false
 	}
+	return makeShape("shape", kind, v, head, shapeByte, true)
+}
+
+// valueShapeOf is the broader opt-in form-preserving strategy. It leaves the
+// existing username/IP stand-ins and key-specific strategy alone. Only ASCII
+// values made of safe characters are eligible, so the generated value never
+// needs JSON escaping and cannot carry a copied character from the input.
+func valueShapeOf(kind, v string) (string, bool) {
+	switch kind {
+	case "USERNAME", "IP", "API_KEY", "PRIVATE_KEY":
+		return "", false
+	}
+	if len(v) < minShape || !isASCIIBytes(v) {
+		return "", false
+	}
+	return makeShape("value-shape", kind, v, "", func(c byte) bool { return valueShapeByte(kind, c) }, false)
+}
+
+func valueShapeByte(kind string, c byte) bool {
+	if shapeByte(c) || strings.ContainsRune("@+(), ", rune(c)) {
+		return true
+	}
+	return c == '/' && kind == "BIRTHDAY" || c == ':' && kind == "MAC"
+}
+
+func makeShape(label, kind, v, head string, allowed func(byte) bool, hexMode bool) (string, bool) {
 	for i := 0; i < len(v); i++ {
-		if !shapeByte(v[i]) {
+		if !allowed(v[i]) {
 			return "", false
 		}
 	}
 	rest := v[len(head):]
-	// a hex key's characters are any hex digit, of the case it has
 	hexLower, hexUpper := true, true
 	for i := 0; i < len(rest); i++ {
 		c := rest[i]
@@ -123,7 +149,7 @@ func shapeOf(kind, v string) (string, bool) {
 		}
 	}
 	h := hmac.New(sha256.New, key())
-	h.Write([]byte("shape\x00" + kind + "\x00" + v))
+	h.Write([]byte(label + "\x00" + kind + "\x00" + v))
 	seed := h.Sum(nil)
 	var stream []byte
 	n := 0
@@ -150,10 +176,10 @@ func shapeOf(kind, v string) (string, bool) {
 		c := rest[i]
 		set := ""
 		switch {
-		case c == '-' || c == '_' || c == '.':
-		case hexLower:
+		case !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')):
+		case hexMode && hexLower:
 			set = digit + "abcdef"
-		case hexUpper:
+		case hexMode && hexUpper:
 			set = digit + "ABCDEF"
 		case c >= 'A' && c <= 'Z':
 			set = upper
@@ -199,6 +225,10 @@ func shapedWith(shape func(string, string) (string, bool), kind, v string) strin
 	if !ok {
 		return placeholder(kind, v)
 	}
+	return rememberShape(name, f, kind, k, false)
+}
+
+func rememberShape(name, f, kind, k string, valueShape bool) string {
 	mu.Lock()
 	have, taken := values[f]
 	if !taken {
@@ -209,16 +239,50 @@ func shapedWith(shape func(string, string) (string, bool), kind, v string) strin
 		k = strings.Clone(k)
 		values[f] = k
 		kinds[kind] = true
-		addShape(f, kind)
+		shapeKind := kind
+		if valueShape {
+			shapeKind = shapeValuePrefix + kind
+		}
+		addShape(f, shapeKind)
 		addKnown(f, k)
 	}
 	touch(f)
 	mu.Unlock()
 	if taken && have != k {
 		// another value's made-up key, which nothing ever is by chance
-		return placeholder(kind, v)
+		return placeholder(kind, name+k)
 	}
 	return name + f
+}
+
+func (o Options) shapedValue(kind, v string) string {
+	name, k := splitName(v)
+	if o.Shape {
+		if f, ok := o.shapeOf(kind, k); ok {
+			return rememberShape(name, f, kind, k, false)
+		}
+	}
+	if o.ShapeValues {
+		if f, ok := valueShapeOf(kind, k); ok {
+			return rememberShape(name, f, kind, k, true)
+		}
+	}
+	return placeholder(kind, v)
+}
+
+func (o Options) previewShape(kind, v string) string {
+	name, k := splitName(v)
+	if o.Shape {
+		if f, ok := o.shapeOf(kind, k); ok {
+			return name + f
+		}
+	}
+	if o.ShapeValues {
+		if f, ok := valueShapeOf(kind, k); ok {
+			return name + f
+		}
+	}
+	return tag(kind, v)
 }
 
 // restoreShapes puts back each made-up key in s, counting it in put
@@ -258,7 +322,8 @@ func putShapes(in *shown, s string, at []shapeAt, put map[string]int) string {
 	var b strings.Builder
 	last, fed := 0, 0
 	for _, p := range at {
-		if p.a < last || shapes[p.f] == "IP" && !wholeAddr(s, p.a, p.z) {
+		shapeKind := shapes[p.f]
+		if p.a < last || shapeKind == "IP" && !wholeAddr(s, p.a, p.z) || strings.HasPrefix(shapeKind, shapeValuePrefix) && !standsAlone(strings.TrimPrefix(shapeKind, shapeValuePrefix), s, p.a, p.z) {
 			continue
 		}
 		if in != nil {

@@ -19,13 +19,14 @@ func TestFingerprint(t *testing.T) {
 		t.Fatalf("settings alike, fingerprints %q and another", fp)
 	}
 	for name, st := range map[string]settings.Settings{
-		"another word":   {Redact: true, RedactWords: []string{"globex"}},
-		"personal too":   {Redact: true, RedactPersonal: true, RedactWords: []string{"acme"}},
-		"whole words":    {Redact: true, RedactWords: []string{"acme"}, RedactWordsWhole: true},
-		"a value let by": {Redact: true, RedactWords: []string{"acme"}, RedactAllow: []string{"x@example.com"}},
-		"images as sent": {Redact: true, RedactWords: []string{"acme"}, RedactImagesOff: true},
-		"images strict":  {Redact: true, RedactWords: []string{"acme"}, RedactImagesStrict: true},
-		"model strict":   {Redact: true, RedactWords: []string{"acme"}, RedactModelStrict: true},
+		"another word":      {Redact: true, RedactWords: []string{"globex"}},
+		"other value forms": {Redact: true, RedactShapeValues: true, RedactWords: []string{"acme"}},
+		"personal too":      {Redact: true, RedactPersonal: true, RedactWords: []string{"acme"}},
+		"whole words":       {Redact: true, RedactWords: []string{"acme"}, RedactWordsWhole: true},
+		"a value let by":    {Redact: true, RedactWords: []string{"acme"}, RedactAllow: []string{"x@example.com"}},
+		"images as sent":    {Redact: true, RedactWords: []string{"acme"}, RedactImagesOff: true},
+		"images strict":     {Redact: true, RedactWords: []string{"acme"}, RedactImagesStrict: true},
+		"model strict":      {Redact: true, RedactWords: []string{"acme"}, RedactModelStrict: true},
 	} {
 		if Fingerprint(st) == fp {
 			t.Errorf("%s: the same fingerprint as the settings it differs from", name)

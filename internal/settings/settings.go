@@ -382,8 +382,9 @@ type Settings struct {
 	// what the rules can't as well, a name or an address in free text,
 	// under Redact and RedactPersonal; it is this computer's own, as the
 	// model is downloaded on it. RedactShape sends a key as a made-up key
-	// of its own form (sk_… as another sk_…) instead of a placeholder
-	// (redact.Options.Shape; Charles Cao on X). RedactModelName is the
+	// of its own form (sk_… as another sk_…) instead of a placeholder;
+	// RedactShapeValues does the same for eligible non-key values while
+	// keeping safe separators and character classes. RedactModelName is the
 	// local model picked (pii.PrivacyFilter, pii.AstrLinkGuard); "" for
 	// none picked, which pii.Choose reads. It is this computer's, as
 	// RedactModel is. RedactModelScore is each model's threshold the user
@@ -407,10 +408,13 @@ type Settings struct {
 	MaskingOff       bool               `json:"maskingOff,omitempty"`
 	RedactModelScore map[string]float64 `json:"redactModelScore,omitempty"`
 	RedactShape      bool               `json:"redactShape,omitempty"`
-	RedactModel      bool               `json:"redactModel,omitempty"`
-	RedactModelName  string             `json:"redactModelName,omitempty"`
-	RedactModelOff   bool               `json:"redactModelOff,omitempty"`
-	RedactModelAuto  bool               `json:"redactModelAuto,omitempty"`
+	// RedactShapeValues sends eligible non-key values as made-up values that
+	// keep their safe separators and character classes instead of placeholders.
+	RedactShapeValues bool   `json:"redactShapeValues,omitempty"`
+	RedactModel       bool   `json:"redactModel,omitempty"`
+	RedactModelName   string `json:"redactModelName,omitempty"`
+	RedactModelOff    bool   `json:"redactModelOff,omitempty"`
+	RedactModelAuto   bool   `json:"redactModelAuto,omitempty"`
 	// AgentRedact is an agent's own masking (rgb_cn on X), by the id its
 	// lists are kept by (lower-cased, as AgentSuffix): access.RedactOn
 	// masks its requests even where the settings above mask nothing,

@@ -17,6 +17,8 @@ import (
 // SetKind marks a Set's JSON as magpie's masking settings.
 const SetKind = "magpie-masking"
 
+const setVersion = 2
+
 // Set is every setting Fingerprint covers, and nothing else: what
 // Settings › Privacy & Security's Copy writes and its Import takes (eachg0 on X:
 // magpies on a LAN that forward through one magpie mask once only when
@@ -32,18 +34,19 @@ type Set struct {
 	// rest what applies once it is on. Written only when it is: a copy
 	// without it, one from a magpie before the switch too, turns the
 	// switch on, so what it says to mask is masked (#11144)
-	Off      bool              `json:"off,omitempty"`
-	Secrets  bool              `json:"redact"`
-	Shape    bool              `json:"shape"`
-	Personal bool              `json:"personal"`
-	Kinds    map[string]bool   `json:"kinds"`
-	Words    []string          `json:"words"`
-	AnyCase  bool              `json:"anyCase"`
-	Whole    bool              `json:"whole"`
-	Rules    []redact.Rule     `json:"rules"`
-	Actions  map[string]string `json:"actions"`
-	Allow    []string          `json:"allow"`
-	Model    SetModel          `json:"model"`
+	Off         bool              `json:"off,omitempty"`
+	Secrets     bool              `json:"redact"`
+	Shape       bool              `json:"shape"`
+	ShapeValues bool              `json:"shapeValues"`
+	Personal    bool              `json:"personal"`
+	Kinds       map[string]bool   `json:"kinds"`
+	Words       []string          `json:"words"`
+	AnyCase     bool              `json:"anyCase"`
+	Whole       bool              `json:"whole"`
+	Rules       []redact.Rule     `json:"rules"`
+	Actions     map[string]string `json:"actions"`
+	Allow       []string          `json:"allow"`
+	Model       SetModel          `json:"model"`
 	// Images is what is done with the text in images; nil in a copy
 	// from a magpie before images were masked, whose import has them
 	// masked as by default
@@ -72,8 +75,8 @@ type SetModel struct {
 // it, so the magpie importing it asks the same one.
 func Export(st settings.Settings) Set {
 	s := Set{
-		Kind: SetKind, Version: 1, Off: st.MaskingOff,
-		Secrets: st.Redact, Shape: st.RedactShape, Personal: st.RedactPersonal,
+		Kind: SetKind, Version: setVersion, Off: st.MaskingOff,
+		Secrets: st.Redact, Shape: st.RedactShape, ShapeValues: st.RedactShapeValues, Personal: st.RedactPersonal,
 		Kinds: orEmpty(st.RedactKinds), Words: slices.Clone(st.RedactWords),
 		AnyCase: st.RedactWordsAnyCase, Whole: st.RedactWordsWhole,
 		Rules: slices.Clone(st.RedactRules), Actions: orEmpty(st.RedactActions), Allow: slices.Clone(st.RedactAllow),
@@ -120,12 +123,25 @@ func ParseSet(b []byte) (Set, error) {
 	if err := json.Unmarshal(b, &keys); err != nil {
 		return Set{}, ErrNotASet
 	}
+	var kind string
+	var version int
+	if json.Unmarshal(keys["kind"], &kind) != nil || json.Unmarshal(keys["version"], &version) != nil ||
+		kind != SetKind || version != 1 && version != setVersion {
+		return Set{}, ErrNotASet
+	}
 	want, _ := json.Marshal(Export(settings.Settings{}))
 	var wantKeys map[string]json.RawMessage
 	_ = json.Unmarshal(want, &wantKeys)
 	// a copy from before images were masked has no images
 	if _, ok := keys["images"]; !ok {
 		delete(wantKeys, "images")
+	}
+	// Version 1 copies predate non-key form-preserving values.
+	if version == 1 {
+		if _, ok := keys["shapeValues"]; ok {
+			return Set{}, ErrNotASet
+		}
+		delete(wantKeys, "shapeValues")
 	}
 	// nor off, unless masking is
 	if raw, ok := keys["off"]; ok {
@@ -159,7 +175,7 @@ func ParseSet(b []byte) (Set, error) {
 	if err := dec.Decode(&s); err != nil || dec.More() {
 		return Set{}, ErrNotASet
 	}
-	if s.Kind != SetKind || s.Version != 1 {
+	if s.Kind != SetKind || s.Version != version {
 		return Set{}, ErrNotASet
 	}
 	for _, w := range s.Words {
@@ -181,7 +197,7 @@ func ParseSet(b []byte) (Set, error) {
 // when masking first asks it, as then.
 func (s Set) Apply(st *settings.Settings) {
 	st.MaskingOff = s.Off
-	st.Redact, st.RedactShape, st.RedactPersonal = s.Secrets, s.Shape, s.Personal
+	st.Redact, st.RedactShape, st.RedactShapeValues, st.RedactPersonal = s.Secrets, s.Shape, s.ShapeValues, s.Personal
 	st.RedactKinds = nilIfEmpty(s.Kinds)
 	st.RedactWords = slices.Clone(s.Words)
 	if len(st.RedactWords) == 0 {

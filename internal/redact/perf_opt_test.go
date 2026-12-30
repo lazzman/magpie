@@ -196,6 +196,7 @@ func TestSentSpansHeaderMatchesFmt(t *testing.T) {
 			for _, c := range catOn {
 				fmt.Fprintf(&want, "%q\x00%t\x00", c, o.CatOn[c])
 			}
+			fmt.Fprintf(&want, "%t\x00%t\x00", o.Shape, o.ShapeValues)
 			got := appendSentHeader(nil, what, o)
 			if !bytes.Equal(got, want.Bytes()) {
 				t.Errorf("what=%d opts=%+v:\n got  %q\n want %q", what, o, got, want.Bytes())

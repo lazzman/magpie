@@ -56,7 +56,7 @@ func Titles(ctx context.Context, ts []string) (out []string, err error) {
 func titleSettings(st settings.Settings) settings.Settings {
 	off := !Wanted(st)
 	st.MaskingOff = false
-	st.Redact, st.RedactPersonal, st.RedactShape = true, true, false
+	st.Redact, st.RedactPersonal, st.RedactShape, st.RedactShapeValues = true, true, false, false
 	st.RedactModelStrict = false // a title always waits for the model (titleOptions)
 	if off && !st.RedactModel && !chosen(st).Installed() {
 		// masking is off, so its model was never asked for: the rules mask,

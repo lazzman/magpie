@@ -170,6 +170,7 @@ func TestCleanUnderItsOptions(t *testing.T) {
 		"Actions":         func(o *Options, _ *time.Time) { o.Actions = map[string]string{"EMAIL": "warn"} },
 		"Allow":           func(o *Options, _ *time.Time) { o.Allow = []string{"example"} },
 		"Shape":           func(o *Options, _ *time.Time) { o.Shape = true },
+		"ShapeValues":     func(o *Options, _ *time.Time) { o.ShapeValues = true },
 		"Route":           func(o *Options, _ *time.Time) { o.Route = "another" },
 		"MinScore":        func(o *Options, _ *time.Time) { o.MinScore = 0.9 },
 		"ModelGeneration": func(o *Options, _ *time.Time) { o.ModelGeneration = "g2" },

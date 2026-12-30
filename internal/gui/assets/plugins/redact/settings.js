@@ -113,7 +113,9 @@ function renderRedact(s, keep) {
     onOff(s.redactPersonal, (redactPersonal) => {
       if (redactPersonal) window.hideAccounts?.set(true, true);
       savePrefs({ ...keep, redactPersonal });
-    }));
+    })).id = "redactPersonalRow";
+  if (s.redact || s.redactPersonal) row(t("Keep other values' form"), t("Eligible emails, phone numbers, masked words, rule-pack values and other sensitive values go as made-up values with the same separators and character types; short or unsafe values remain placeholders"),
+    onOff(s.redactShapeValues, (redactShapeValues) => savePrefs({ ...keep, redactShapeValues }))).id = "redactShapeValuesRow";
   if (s.redactPersonal) for (const [id, name, sub, on] of REDACT_KINDS) {
     const kinds = s.redactKinds || {};
     const r = el("div", "row pref redact-kind");

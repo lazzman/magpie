@@ -32,18 +32,19 @@ func Fingerprint(st settings.Settings) string {
 		Generation string  `json:"generation,omitempty"`
 	}
 	f := struct {
-		Secrets   bool              `json:"secrets"`
-		Personal  bool              `json:"personal"`
-		Kinds     map[string]bool   `json:"kinds,omitempty"`
-		Words     []string          `json:"words,omitempty"`
-		AnyCase   bool              `json:"anyCase,omitempty"`
-		Whole     bool              `json:"whole,omitempty"`
-		Rules     any               `json:"rules,omitempty"`
-		Actions   map[string]string `json:"actions,omitempty"`
-		Allow     []string          `json:"allow,omitempty"`
-		Shape     bool              `json:"shape,omitempty"`
-		Model     *modelPart        `json:"model,omitempty"`
-		RulePacks []string          `json:"rulePacks,omitempty"`
+		Secrets     bool              `json:"secrets"`
+		Personal    bool              `json:"personal"`
+		Kinds       map[string]bool   `json:"kinds,omitempty"`
+		Words       []string          `json:"words,omitempty"`
+		AnyCase     bool              `json:"anyCase,omitempty"`
+		Whole       bool              `json:"whole,omitempty"`
+		Rules       any               `json:"rules,omitempty"`
+		Actions     map[string]string `json:"actions,omitempty"`
+		Allow       []string          `json:"allow,omitempty"`
+		Shape       bool              `json:"shape,omitempty"`
+		ShapeValues bool              `json:"shapeValues,omitempty"`
+		Model       *modelPart        `json:"model,omitempty"`
+		RulePacks   []string          `json:"rulePacks,omitempty"`
 		// Images: "" sent as written, as a magpie from before images
 		// were masked sends them, so a magpie that covers their text
 		// never takes such a one's masking for its own
@@ -55,7 +56,7 @@ func Fingerprint(st settings.Settings) string {
 	}{
 		Secrets: st.Redact, Personal: st.RedactPersonal, Kinds: st.RedactKinds, Words: st.RedactWords,
 		AnyCase: st.RedactWordsAnyCase, Whole: st.RedactWordsWhole, Rules: st.RedactRules,
-		Actions: st.RedactActions, Allow: st.RedactAllow, Shape: st.RedactShape,
+		Actions: st.RedactActions, Allow: st.RedactAllow, Shape: st.RedactShape, ShapeValues: st.RedactShapeValues,
 		Images: imagesPart(st),
 	}
 	if (st.Redact || st.RedactPersonal) && ModelWanted(st) {

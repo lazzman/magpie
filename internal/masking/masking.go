@@ -123,7 +123,7 @@ func optionsCtx(ctx context.Context) redact.Options {
 // ctx, for the route ctx has.
 func optionsOf(ctx context.Context, st settings.Settings) redact.Options {
 	o := redact.Options{Secrets: st.Redact, Personal: st.RedactPersonal, Kinds: st.RedactKinds, Words: st.RedactWords, WordsAnyCase: st.RedactWordsAnyCase, WordsWhole: st.RedactWordsWhole, Rules: st.RedactRules,
-		Actions: st.RedactActions, Allow: st.RedactAllow, Shape: st.RedactShape}
+		Actions: st.RedactActions, Allow: st.RedactAllow, Shape: st.RedactShape, ShapeValues: st.RedactShapeValues}
 	o.Route, _ = ctx.Value(routeKey{}).(string)
 	o.Unread = new(atomic.Bool)
 	ctx = pii.TellUnread(ctx, o.Unread)

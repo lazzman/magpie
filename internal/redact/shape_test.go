@@ -35,6 +35,29 @@ func sameForm(f, v string) bool {
 	return true
 }
 
+func sameValueForm(f, v string) bool {
+	if len(f) != len(v) {
+		return false
+	}
+	class := func(c byte) byte {
+		switch {
+		case c >= 'A' && c <= 'Z':
+			return 'A'
+		case c >= 'a' && c <= 'z':
+			return 'a'
+		case c >= '0' && c <= '9':
+			return '0'
+		}
+		return c
+	}
+	for i := range v {
+		if class(f[i]) != class(v[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func shapeOut(t *testing.T, s string, o Options) string {
 	t.Helper()
 	out, n := Mask(s, o)
@@ -45,7 +68,17 @@ func shapeOut(t *testing.T, s string, o Options) string {
 }
 
 func TestShapeKeepsForm(t *testing.T) {
+	Forget()
+	t.Cleanup(Forget)
 	o := Options{Secrets: true, Shape: true}
+	const shortPassword = "A1b2C3"
+	shortFake := o.shapedValue("PASSWORD", shortPassword)
+	if shortFake == shortPassword || strings.Contains(shortFake, "{{") || !sameValueForm(shortFake, shortPassword) {
+		t.Fatalf("six-character password didn't keep its form: %q", shortFake)
+	}
+	if got := Restore(shortFake, false); got != shortPassword {
+		t.Fatalf("six-character password restored as %q", got)
+	}
 	out := shapeOut(t, "OPENAI_API_KEY="+shapeKey, o)
 	f := strings.TrimPrefix(out, "OPENAI_API_KEY=")
 	if strings.Contains(f, "{{") || !sameForm(f, shapeKey) {
@@ -91,10 +124,10 @@ func TestShapeOnlyForKeys(t *testing.T) {
 	for _, c := range []struct{ kind, v string }{
 		{"EMAIL", "rina.kowalczyk@kowalczyk.pl"},
 		{"PHONE", "13800138000123456"},
-		{"PASSWORD", "short1"},
+		{"PASSWORD", "short"},
 		{"SECRET", "sk-ab-cd"},  // 8, but 4 made up
 		{"SECRET", "ghp_abcde"}, // 9, but 5 made up
-		{"PASSWORD", "has space in it 12345"},
+		{"PASSWORD", "has / slash in it 12345"},
 		{"PASSWORD", `quote"inside1234567`},
 	} {
 		if f, ok := shapeOf(c.kind, c.v); ok {
@@ -104,6 +137,195 @@ func TestShapeOnlyForKeys(t *testing.T) {
 	out, _ = Mask("write to rina.k@kowalczyk.pl", Options{Personal: true, Shape: true})
 	if !strings.Contains(out, "{{EMAIL_") {
 		t.Fatalf("email: %q", out)
+	}
+}
+
+func TestShapeValuesKeepSafeForm(t *testing.T) {
+	Forget()
+	o := Options{Personal: true, ShapeValues: true}
+	const email = "rina.kowalczyk@kowalczyk.pl"
+	const phone = "13800138000"
+	if fake, ok := valueShapeOf("EMAIL", email); !ok {
+		t.Fatalf("email isn't shape eligible: %q", fake)
+	}
+	if fake, ok := valueShapeOf("PHONE", phone); !ok {
+		t.Fatalf("phone isn't shape eligible: %q", fake)
+	}
+	if fake, ok := valueShapeOf("PASSWORD", "A1b2C3"); !ok || !sameValueForm(fake, "A1b2C3") {
+		t.Fatalf("six-character password isn't shape eligible: %q", fake)
+	}
+	shortPasswordFake := o.shapedValue("PASSWORD", "A1b2C3")
+	if shortPasswordFake == "A1b2C3" || strings.Contains(shortPasswordFake, "{{") || !sameValueForm(shortPasswordFake, "A1b2C3") {
+		t.Fatalf("six-character password didn't keep its form: %q", shortPasswordFake)
+	}
+	if got := Restore(shortPasswordFake, false); got != "A1b2C3" {
+		t.Fatalf("six-character password restored as %q", got)
+	}
+	out, n := Mask("mail "+email+" phone "+phone, o)
+	if n != 2 || strings.Contains(out, email) || strings.Contains(out, phone) || strings.Contains(out, "{{") {
+		t.Fatalf("shape values: %q (%d)", out, n)
+	}
+	parts := strings.Split(out, " ")
+	if len(parts) != 4 || !sameForm(parts[1], email) || !sameForm(parts[3], phone) {
+		t.Fatalf("form changed: %q", out)
+	}
+	if again, count := Mask("again "+email+" "+phone, o); count != 2 || again != "again "+parts[1]+" "+parts[3] {
+		t.Fatalf("not stable: %q, want %q", again, "again "+parts[1]+" "+parts[3])
+	}
+	if got := Restore("use "+parts[1]+" and "+parts[3], false); got != "use "+email+" and "+phone {
+		t.Fatalf("restored %q", got)
+	}
+	if got := Restore("x"+parts[1]+"x", false); got != "x"+parts[1]+"x" {
+		t.Fatalf("restored a shaped value inside a larger word: %q", got)
+	}
+	for _, c := range []struct{ kind, value string }{
+		{"PHONE", "short"},
+		{"PASSWORD", "has / slash in it 12345"},
+		{"PASSWORD", "quote\"inside1234567"},
+		{"TERM", "Jar"},
+		{"API_KEY", shapeKey},
+		{"EMAIL", "李雷@example.com"},
+	} {
+		if f, ok := valueShapeOf(c.kind, c.value); ok {
+			t.Errorf("unsafe or excluded %s %q became %q", c.kind, c.value, f)
+		}
+	}
+}
+
+func TestShapeValuesKeepCustomWordsAndPluginKinds(t *testing.T) {
+	Forget()
+	t.Cleanup(Forget)
+	const word = "Nightjar"
+	wordOptions := Options{Words: []string{word}, ShapeValues: true}
+	wordOut, n := Mask("Deploy "+word, wordOptions)
+	if n != 1 || strings.Contains(wordOut, word) || strings.Contains(wordOut, "{{") {
+		t.Fatalf("custom word wasn't sent as a made-up value: %q (%d)", wordOut, n)
+	}
+	wordFake := strings.TrimPrefix(wordOut, "Deploy ")
+	if !sameForm(wordFake, word) {
+		t.Fatalf("custom word form changed: %q to %q", word, wordFake)
+	}
+	if got := Restore(wordOut, false); got != "Deploy "+word {
+		t.Fatalf("custom word restored as %q", got)
+	}
+
+	const category = "plugin:test:device-tag"
+	const value = "AB-12-CD-987"
+	const label = "DEVICE_TAG"
+	pluginOptions := Options{
+		Personal: true, ShapeValues: true,
+		Kinds:       map[string]bool{category: true},
+		PluginKinds: []PluginKind{{Kind: label, Cat: category}},
+		ExtraModels: []PluginModel{{
+			Kinds: map[string]PluginKind{"device_tag": {Kind: label, Cat: category}},
+			Model: func(texts []string) [][]Found {
+				out := make([][]Found, len(texts))
+				for i, text := range texts {
+					if at := strings.Index(text, value); at >= 0 {
+						out[i] = []Found{{Start: at, End: at + len(value), Label: "device_tag", Score: 1}}
+					}
+				}
+				return out
+			},
+		}},
+	}
+	pluginOut, n := Mask("asset "+value, pluginOptions)
+	if n != 1 || strings.Contains(pluginOut, value) || strings.Contains(pluginOut, "{{") {
+		t.Fatalf("plugin value wasn't sent as a made-up value: %q (%d)", pluginOut, n)
+	}
+	pluginFake := strings.TrimPrefix(pluginOut, "asset ")
+	if !sameValueForm(pluginFake, value) {
+		t.Fatalf("plugin value form changed: %q to %q", value, pluginFake)
+	}
+	if got := Restore(pluginOut, false); got != "asset "+value {
+		t.Fatalf("plugin value restored as %q", got)
+	}
+
+	body := "{\"messages\":[{\"role\":\"user\",\"content\":\"Deploy " + word + " and asset " + value + "\"}]}"
+	masked, n := MaskJSON([]byte(body), Options{
+		Words: []string{word}, Personal: true, ShapeValues: true,
+		Kinds: pluginOptions.Kinds, PluginKinds: pluginOptions.PluginKinds, ExtraModels: pluginOptions.ExtraModels,
+	})
+	if n != 2 || strings.Contains(string(masked), word) || strings.Contains(string(masked), value) || strings.Contains(string(masked), "{{") {
+		t.Fatalf("JSON values weren't sent as made-up values: %s (%d)", masked, n)
+	}
+	if got := string(RestoreJSON(masked)); got != body {
+		t.Fatalf("JSON restored as %s, want %s", got, body)
+	}
+}
+
+func TestShapeValueCollisionFallsBackToPlaceholder(t *testing.T) {
+	Forget()
+	const email = "rina.kowalczyk@kowalczyk.pl"
+	fake, ok := valueShapeOf("EMAIL", email)
+	if !ok {
+		t.Fatal("the email has no safe form")
+	}
+	mu.Lock()
+	values[fake] = "someone.else@kowalczyk.pl"
+	addShape(fake, shapeValuePrefix+"EMAIL")
+	mu.Unlock()
+	out, n := Mask(email, Options{Personal: true, ShapeValues: true})
+	if n != 1 || strings.Contains(out, email) || strings.Contains(out, fake) || !strings.Contains(out, "{{EMAIL_") {
+		t.Fatalf("collision wasn't rejected: %q (%d)", out, n)
+	}
+}
+
+func TestShapeValuesJSONAndStream(t *testing.T) {
+	Forget()
+	const email = "rina.kowalczyk@kowalczyk.pl"
+	o := Options{Personal: true, ShapeValues: true}
+	body := "{\"messages\":[{\"role\":\"user\",\"content\":\"mail " + email + "\"}]}"
+	masked, n := MaskJSON([]byte(body), o)
+	if n != 1 || strings.Contains(string(masked), email) {
+		t.Fatalf("masked %s (%d)", masked, n)
+	}
+	if got := string(RestoreJSON(masked)); got != body {
+		t.Fatalf("restored %s, want %s", got, body)
+	}
+	var fake string
+	mu.RLock()
+	for key, value := range values {
+		if value == email && strings.HasPrefix(shapes[key], shapeValuePrefix) {
+			fake = key
+			break
+		}
+	}
+	mu.RUnlock()
+	if fake == "" {
+		t.Fatal("no shape value was registered")
+	}
+	chat := func(s string) string {
+		b, _ := json.Marshal(s)
+		return "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":" + string(b) + "}}]}\n\n"
+	}
+	text := "mail " + fake
+	cut := len("mail ") + len(fake)/2
+	events := []string{chat(text[:cut]), chat(text[cut:]), "data: [DONE]\n\n"}
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", "text/event-stream")
+	w := NewWriter(rec)
+	w.WriteHeader(200)
+	for _, event := range events {
+		w.Write([]byte(event))
+	}
+	w.Finish()
+	var got strings.Builder
+	for _, event := range strings.Split(rec.Body.String(), "\n\n") {
+		data, ok := strings.CutPrefix(event, "data: ")
+		if !ok || data == "[DONE]" {
+			continue
+		}
+		var reply struct {
+			Choices []struct{ Delta struct{ Content string } }
+		}
+		if err := json.Unmarshal([]byte(data), &reply); err != nil {
+			t.Fatalf("event %q: %v", data, err)
+		}
+		got.WriteString(reply.Choices[0].Delta.Content)
+	}
+	if got.String() != "mail "+email {
+		t.Fatalf("stream restored %q", got.String())
 	}
 }
 

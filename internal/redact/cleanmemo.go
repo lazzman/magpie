@@ -223,7 +223,7 @@ func appendCleanHeader(b []byte, o *Options) []byte {
 		}
 		b = append(b, 0)
 	}
-	for _, on := range [3]bool{o.WordsAnyCase, o.WordsWhole, o.Shape} {
+	for _, on := range [4]bool{o.WordsAnyCase, o.WordsWhole, o.Shape, o.ShapeValues} {
 		b = append(strconv.AppendBool(b, on), 0)
 	}
 	return b

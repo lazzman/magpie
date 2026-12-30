@@ -32,7 +32,7 @@ func TestSetImportGivesTheSameFingerprint(t *testing.T) {
 	t.Cleanup(func() { chosen = was })
 
 	from := settings.Defaults()
-	from.Redact, from.RedactShape, from.RedactPersonal = true, true, true
+	from.Redact, from.RedactShape, from.RedactShapeValues, from.RedactPersonal = true, true, true, true
 	from.RedactKinds = map[string]bool{"ip": true, "home": false}
 	from.RedactWords = []string{"Nightjar", "百度"}
 	from.RedactWordsAnyCase, from.RedactWordsWhole = true, true
@@ -82,6 +82,22 @@ func TestSetImportGivesTheSameFingerprint(t *testing.T) {
 	// copied back, the text is the same
 	if ExportText(after) != text {
 		t.Errorf("exported again:\n%s\nwant\n%s", ExportText(after), text)
+	}
+}
+
+func TestSetWithoutOtherValueShapeStillImports(t *testing.T) {
+	text := ExportText(settings.Settings{Redact: true})
+	old := strings.Replace(text, "  \"shapeValues\": false,\n", "", 1)
+	old = strings.Replace(old, "\"version\": 2", "\"version\": 1", 1)
+	if old == text {
+		t.Fatal("the current set's optional form-preserving field moved")
+	}
+	s, err := ParseSet([]byte(old))
+	if err != nil {
+		t.Fatalf("older set: %v", err)
+	}
+	if s.ShapeValues {
+		t.Fatal("an older set turned on the new strategy")
 	}
 }
 

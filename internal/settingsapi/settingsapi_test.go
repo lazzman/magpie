@@ -200,7 +200,7 @@ func minus(a, b []string) []string {
 func TestBodySetsOneKeyOnly(t *testing.T) {
 	home(t)
 	s := settings.Defaults()
-	s.Theme, s.NoBird, s.RedactShape, s.Currency, s.Proxy = "dark", true, true, "cny", "http://127.0.0.1:7890"
+	s.Theme, s.NoBird, s.RedactShape, s.RedactShapeValues, s.Currency, s.Proxy = "dark", true, true, true, "cny", "http://127.0.0.1:7890"
 	two := 2
 	s.RefusalRetries = &two
 	if err := settings.Save(s); err != nil {
@@ -226,7 +226,7 @@ func TestBodySetsOneKeyOnly(t *testing.T) {
 		t.Error("noBird set to false stayed on: a zero value was read as not sent")
 	}
 	got = set("lang", `"ja"`)
-	if got.Lang != "ja" || got.Theme != "dark" || !got.RedactShape || got.Currency != "cny" ||
+	if got.Lang != "ja" || got.Theme != "dark" || !got.RedactShape || !got.RedactShapeValues || got.Currency != "cny" ||
 		got.Proxy != "http://127.0.0.1:7890" || got.RefusalRetries == nil || *got.RefusalRetries != 2 {
 		t.Errorf("setting lang changed what the user set: %+v", got)
 	}

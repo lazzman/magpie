@@ -171,7 +171,7 @@ func reindexKnown() {
 // a made-up key's (shape.go); called with mu held.
 func kindOf(p string) string {
 	if k, ok := shapes[p]; ok {
-		return k
+		return strings.TrimPrefix(k, shapeValuePrefix)
 	}
 	if i := strings.LastIndexByte(p, '_'); i > 2 {
 		return p[2:i]
@@ -996,6 +996,10 @@ func appendSentHeader(b []byte, what byte, o Options) []byte {
 		b = strconv.AppendBool(b, o.CatOn[c])
 		b = append(b, 0)
 	}
+	b = strconv.AppendBool(b, o.Shape)
+	b = append(b, 0)
+	b = strconv.AppendBool(b, o.ShapeValues)
+	b = append(b, 0)
 	return b
 }
 

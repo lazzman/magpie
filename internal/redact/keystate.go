@@ -53,6 +53,7 @@ type header struct {
 	what                              byte // 0: an empty slot
 	legacy                            bool
 	secrets, personal, model, byModel bool
+	shape, shapeValues                bool
 	extra                             int
 	route, generation, day            string
 	minScore                          float64
@@ -79,6 +80,7 @@ func headerOf(what byte, o *Options, legacy bool) header {
 	return header{
 		what: what, legacy: legacy,
 		secrets: o.Secrets, personal: o.Personal, model: o.Model != nil, byModel: o.NamesByModel,
+		shape: o.Shape, shapeValues: o.ShapeValues,
 		extra: len(o.ExtraModels),
 		route: o.Route, generation: o.ModelGeneration, minScore: o.MinScore,
 		kinds: mapAt(o.Kinds), catOn: mapAt(o.CatOn), actions: mapAt(o.Actions),

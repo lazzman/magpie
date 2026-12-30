@@ -6421,7 +6421,7 @@ Accounts and sign-ins:
 - `cli-identity.json` — who an agent's own CLI last said was signed in
   (`cursor-agent about`), so a start doesn't wait for the CLIs
 - `redact.key` — the key behind the placeholders privacy masking puts in
-  place of what it hides
+  place of what it hides, including deterministic form-preserving stand-ins
 - `redact-sent` — where privacy masking masked each text it sent before,
   by a keyed hash of the text and nothing of a value, so a conversation
   goes on with the same bytes, and its vendor's cache, after a restart
