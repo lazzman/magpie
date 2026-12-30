@@ -145,17 +145,20 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await (await reach(card.locator("button", { hasText: w.edit }))).click();
       await openAdvanced(page);
       await modeRow.waitFor();
+      await reach(modeRow);
       assert.equal(await modeRow.locator(".opt.on").textContent(), w.text, "the visible-text rule is saved");
       await modeRow.locator(".opt", { hasText: w.content }).click();
       assert.equal((await save()).firstTokenMode, "content");
       await (await reach(card.locator("button", { hasText: w.edit }))).click();
       await openAdvanced(page);
       await modeRow.waitFor();
+      await reach(modeRow);
       await modeRow.locator(".opt", { hasText: w.dflt }).click();
       assert.equal((await save()).firstTokenMode, "", "Default removes the local override");
       await (await reach(card.locator("button", { hasText: w.edit }))).click();
       await openAdvanced(page);
       await row.waitFor();
+      await reach(row);
       await row.locator(".opt", { hasText: w.min }).click();
       const secs = (n) => page.evaluate((n) => t("{n} s", { n }), n);
       assert((await row.locator(".hint").textContent()).includes(await secs(60)));
@@ -165,6 +168,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await (await reach(card.locator("button", { hasText: w.edit }))).click();
       await openAdvanced(page);
       await modeRow.waitFor();
+      await reach(modeRow);
       await modeRow.locator(".opt", { hasText: w.text }).click();
       assert.equal((await save()).firstTokenMode, "text");
       await card.locator(".tag", { hasText: w.textTag }).waitFor();
